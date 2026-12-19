@@ -404,11 +404,48 @@ def test_full_path_arabic() -> None:
     comma = chr(0x60C)
     word = "".join(chr(c) for c in (0x639, 0x645, 0x631))
     phrase = word + comma + " " + word
-    plain = temp / "no_encoding_named.txt"
-    with open(plain, "w") as handle:          # deliberately no encoding=
-        handle.write(phrase)
-    check("a library that forgets the encoding still writes utf-8",
-          plain.read_bytes() == phrase.encode("utf-8"), str(plain.read_bytes()[:20]))
+    written = temp / "settings_like.json"
+    config._write_json(written, {"key": phrase})
+    check("our own writer stores the arabic comma as utf-8",
+          phrase.encode("utf-8") in written.read_bytes(), str(written.read_bytes()[:20]))
+
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class EchoHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length)
+            ok = "ok"
+            try:
+                body.decode("utf-8")
+            except Exception:
+                ok = "bad"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(('data: {"choices":[{"delta":{"content":"%s"}}]}\n\n'
+                              % ok).encode("utf-8"))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), EchoHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    import providers
+    try:
+        streamed = providers.GroqProvider(
+            "k", "m", "m", base="http://127.0.0.1:%d" % server.server_address[1]).stream(
+            phrase, [{"role": "user", "text": phrase}], [], None)
+        check("a real http request carries the arabic text as utf-8",
+              streamed["text"] == "ok", streamed["text"][:20])
+    except Exception as exc:
+        check("a real http request carries the arabic text as utf-8", False, str(exc)[:80])
+    finally:
+        server.shutdown()
 
     class FakeProvider:
         name = "Fake"

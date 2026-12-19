@@ -48,7 +48,8 @@ class AskWorker(QThread):
         except BrainError as exc:
             result = {"text": str(exc), "images": [], "ms": 0, "error": True}
         except Exception as exc:                       # never lose the window
-            log(f"ask failed: {exc}")
+            import traceback
+            log("ask failed: " + traceback.format_exc())
             result = {"text": f"حصلت مشكلة: {exc}", "images": [], "ms": 0, "error": True}
         self.done.emit(result)
 
