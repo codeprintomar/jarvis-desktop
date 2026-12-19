@@ -320,6 +320,33 @@ class ReminderWatch(threading.Thread):
                     continue
                 self._seen.add(key)
                 self.notify("فاضل {} دقيقة على «{}»".format(int(minutes), event.get("title")))
+        # tasks with a time today: a nudge half an hour before
+        try:
+            tasks = integrations._todoery_tasks(self.config)
+        except Exception:
+            tasks = []
+        for task in tasks:
+            if not isinstance(task, dict) or task.get("done"):
+                continue
+            if integrations._due_date(task) != now.date():
+                continue
+            raw_time = task.get("time")
+            if raw_time in (None, ""):
+                continue
+            try:
+                start = datetime.datetime.combine(now.date(), datetime.time(0)) + \
+                    datetime.timedelta(minutes=int(raw_time))
+            except (TypeError, ValueError):
+                continue
+            minutes = (start - now).total_seconds() / 60
+            if 0 < minutes <= 30:
+                key = f"task:{start:%Y-%m-%d %H:%M}:{task.get('id')}"
+                if key in self._seen:
+                    continue
+                self._seen.add(key)
+                self.notify("فاضل {} دقيقة على «{}»".format(int(minutes),
+                                                           task.get("title") or "مهمة"))
+
         warning = heavy_warning()
         if warning:
             key = "heavy:" + now.strftime("%Y-%m-%d %H")
