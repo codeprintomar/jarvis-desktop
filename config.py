@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -28,8 +28,12 @@ DEFAULTS = {
     "autostart": True,
     "confirm_dangerous": True,
     "first_run_done": False,
+    "orb_visible": True,
+    "close_to_tray": True,
     "window_x": None,
     "window_y": None,
+    "orb_x": None,
+    "orb_y": None,
 }
 
 

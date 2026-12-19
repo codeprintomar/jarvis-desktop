@@ -153,6 +153,7 @@ def test_ui() -> None:
     code = ui.render_screens(str(out))
     shots = sorted(p.name for p in out.glob("*.png"))
     check("renders the window", code == 0 and "01-main-ar.png" in shots, str(shots))
+    check("renders the floating circle", "06-orb-states.png" in shots, str(shots))
     for name in shots:
         path = out / name
         size = path.stat().st_size
@@ -164,7 +165,7 @@ def test_ui() -> None:
         except Exception:
             pass
         check(f"screenshot {name} is a real image",
-              size > 1200 and width >= 300 and height >= 120,
+              size > 1200 and width >= 300 and height >= 100,
               f"{size} bytes, {width}x{height}")
     app.processEvents()
 

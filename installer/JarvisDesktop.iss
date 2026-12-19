@@ -3,7 +3,7 @@
 ; that same folder, and needs no administrator rights.
 
 #define MyAppName "Jarvis"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppExeName "Jarvis.exe"
 
 [Setup]

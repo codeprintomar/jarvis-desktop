@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QComboBox, QDialo
 
 import icons
 import theme
+from orb import STATE_LABELS, StatusOrb
 from brain import Brain, BrainError
 from config import APP_NAME, VERSION, Config, base_dir, log
 from voice import Speaker, has_arabic, listen
@@ -261,11 +262,17 @@ class SettingsDialog(QDialog):
         self.voice_reply.setChecked(bool(cfg.get("voice_reply")))
         self.autostart = QCheckBox("يفتح مع الويندوز ويفضل في التراي")
         self.autostart.setChecked(bool(cfg.get("autostart")))
+        self.orb_visible = QCheckBox("الدائرة الصغيرة على الشاشة (بتوريك حالته)")
+        self.orb_visible.setChecked(bool(cfg.get("orb_visible")))
+        self.close_to_tray = QCheckBox("لما أقفل النافذة يفضل شغال في التراي")
+        self.close_to_tray.setChecked(bool(cfg.get("close_to_tray")))
         self.confirm = QCheckBox("يسألني قبل أي أمر خطير")
         self.confirm.setChecked(bool(cfg.get("confirm_dangerous")))
         self.confirm.setEnabled(False)
         layout.addWidget(self.voice_reply)
         layout.addWidget(self.autostart)
+        layout.addWidget(self.orb_visible)
+        layout.addWidget(self.close_to_tray)
         layout.addWidget(self.confirm)
 
         self.test_label = QLabel("")
@@ -318,6 +325,8 @@ class SettingsDialog(QDialog):
         self._apply_fields()
         self.cfg.set("voice_reply", self.voice_reply.isChecked())
         self.cfg.set("autostart", self.autostart.isChecked())
+        self.cfg.set("orb_visible", self.orb_visible.isChecked())
+        self.cfg.set("close_to_tray", self.close_to_tray.isChecked())
         self.cfg.save()
         self.accept()
 
@@ -346,9 +355,11 @@ class MainWindow(QWidget):
         self.resize(520, 700)
         self._build()
         self._place_window()
+        self.orb = None
         if not headless:
             self._setup_tray()
             self._setup_hotkeys()
+            self._setup_orb()
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
 
@@ -460,11 +471,16 @@ class MainWindow(QWidget):
         screen_action.triggered.connect(self.ask_screen)
         settings_action = QAction("الإعدادات", self)
         settings_action.triggered.connect(self.open_settings)
+        self.orb_action = QAction("الدائرة العائمة", self)
+        self.orb_action.setCheckable(True)
+        self.orb_action.setChecked(bool(self.cfg.get("orb_visible")))
+        self.orb_action.toggled.connect(self.toggle_orb)
         quit_action = QAction("خروج", self)
         quit_action.triggered.connect(self.quit_app)
         for action in (show_action, talk_action, screen_action, settings_action):
             menu.addAction(action)
         menu.addSeparator()
+        menu.addAction(self.orb_action)
         menu.addAction(quit_action)
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(
@@ -486,6 +502,31 @@ class MainWindow(QWidget):
             self._hotkey_listener.start()
         except Exception as exc:
             log(f"hotkeys failed: {exc}")
+
+    # -------------------------------------------------------------------- orb
+    def _setup_orb(self) -> None:
+        self.orb = StatusOrb(self.cfg, self)
+        self.orb.clicked.connect(self.show_window)
+        self.orb.talk_requested.connect(self.start_listening)
+        self.orb.screen_requested.connect(self.ask_screen)
+        self.orb.settings_requested.connect(self.open_settings)
+        self.orb.quit_requested.connect(self.quit_app)
+        if self.cfg.get("orb_visible"):
+            self.orb.show()
+
+    def set_state(self, state: str) -> None:
+        if self.orb is not None:
+            self.orb.set_state(state)
+            if state != "idle" and not self.orb.isVisible() and self.cfg.get("orb_visible"):
+                self.orb.show()
+        if self._tray is not None:
+            self._tray.setToolTip("Jarvis — " + STATE_LABELS.get(state, state))
+
+    def toggle_orb(self, visible: bool) -> None:
+        self.cfg.set("orb_visible", bool(visible))
+        self.cfg.save()
+        if self.orb is not None:
+            self.orb.setVisible(bool(visible))
 
     # ------------------------------------------------------------------- chat
     def add_message(self, text: str, kind: str = "bot") -> None:
@@ -531,6 +572,7 @@ class MainWindow(QWidget):
         self.add_message(question, "user")
         self.set_busy(True)
         self.set_status("بيفكر…")
+        self.set_state("thinking")
         self._thinking = self.chat.add("بيفكر…", "tool")
         self._worker = AskWorker(self.brain, question, screen)
         self._worker.done.connect(self.on_answer)
@@ -546,6 +588,12 @@ class MainWindow(QWidget):
         ms = result.get("ms") or 0
         if ms:
             self.set_status(f"{self._ready_text()} • {ms / 1000:.1f}s")
+        if result.get("error"):
+            self.set_state("error")
+            QTimer.singleShot(4000, lambda: self.set_state("idle"))
+        else:
+            self.set_state("speaking")
+            QTimer.singleShot(2600, lambda: self.set_state("idle"))
         if self.cfg.get("voice_reply") and not result.get("error"):
             self.speaker.say(text, enabled=True)
 
@@ -554,6 +602,7 @@ class MainWindow(QWidget):
         if self._busy or self._listen_worker is not None:
             return
         self.set_status("بسمعك… اتكلم")
+        self.set_state("listening")
         self.mic_button.setEnabled(False)
         self._listen_worker = ListenWorker(self.cfg.get("groq_key", ""))
         self._listen_worker.heard.connect(self.on_heard)
@@ -564,6 +613,8 @@ class MainWindow(QWidget):
         self.mic_button.setEnabled(True)
         if not text:
             self.set_status("مسمعتش حاجة — جرب تاني")
+            self.set_state("error")
+            QTimer.singleShot(2000, lambda: self.set_state("idle"))
             return
         self.input.setText(text)
         self.submit()
@@ -585,6 +636,9 @@ class MainWindow(QWidget):
             except Exception as exc:
                 log(f"autostart failed: {exc}")
             self.set_status(self._ready_text())
+            self.toggle_orb(bool(self.cfg.get("orb_visible")))
+            if getattr(self, "orb_action", None) is not None:
+                self.orb_action.setChecked(bool(self.cfg.get("orb_visible")))
             self.add_message("تمام، الإعدادات اتحفظت.", "tool")
 
     def ask_confirm(self, reason: str, command: str) -> bool:
@@ -622,6 +676,10 @@ class MainWindow(QWidget):
         self.ask_screen()
 
     def quit_app(self) -> None:
+        if self.orb is not None:
+            self.cfg.set("orb_x", self.orb.x())
+            self.cfg.set("orb_y", self.orb.y())
+            self.orb.hide()
         self.cfg.set("window_x", self.x())
         self.cfg.set("window_y", self.y())
         self.cfg.save()
@@ -636,9 +694,10 @@ class MainWindow(QWidget):
         self.cfg.set("window_x", self.x())
         self.cfg.set("window_y", self.y())
         self.cfg.save()
-        if self._tray is not None and self.cfg.get("autostart"):
+        if self._tray is not None and self.cfg.get("close_to_tray"):
             event.ignore()
             self.hide()
+            self.set_state("idle")
             self._tray.showMessage("Jarvis", "لسه شغال في التراي. اضغط Ctrl+Alt+Space.",
                                    QSystemTrayIcon.Information, 2500)
         else:
@@ -696,6 +755,25 @@ def render_screens(outdir: str) -> int:
     QApplication.processEvents()
     confirm.grab().save(str(target / "04-safety.png"))
     confirm.close()
+
+    # the floating circle, in every state it can show
+    from orb import StatusOrb
+    states = ["idle", "listening", "thinking", "speaking", "error"]
+    cell = 140
+    canvas = QPixmap(cell * len(states), cell)
+    canvas.fill(QColor(theme.BG))
+    painter = QPainter(canvas)
+    for index, state in enumerate(states):
+        orb = StatusOrb(cfg)
+        orb.set_state(state)
+        shot = QPixmap(orb.size())
+        shot.fill(Qt.transparent)
+        orb.render(shot)
+        painter.drawPixmap(index * cell + (cell - orb.width()) // 2,
+                           (cell - orb.height()) // 2, shot)
+        orb.hide()
+    painter.end()
+    canvas.save(str(target / "06-orb-states.png"))
 
     window.close()
     return 0

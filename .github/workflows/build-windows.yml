@@ -137,7 +137,12 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.0.0, the laptop assistant.
+            --notes "Jarvis 1.1.0, the laptop assistant.
+
+          New in 1.1.0: runs in the background from the tray, and a small floating circle shows its state
+          (blue = idle, green = listening, amber dots = thinking, purple = replying, red = a problem).
+          Drag the circle anywhere; click it to open the chat, right click for the menu. Hide or show it from
+          the tray menu or the settings.
 
           JarvisSetup.exe installs the program and asks which folder to use (D:\\Jarvis is the default).
           Settings, memory and the log live in that same folder.
