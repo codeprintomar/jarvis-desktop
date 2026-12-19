@@ -19,8 +19,9 @@ import urllib.request
 
 from config import log
 
-API = "https://api.elevenlabs.io/v1/text-to-speech/{voice}"
-DEFAULT_MODEL = "eleven_multilingual_v2"
+API = ("https://api.elevenlabs.io/v1/text-to-speech/{voice}"
+       "?output_format=mp3_44100_128")
+DEFAULT_MODEL = "eleven_turbo_v2_5"
 # 10k a month on the free plan; keep a little back so a long month still speaks.
 MONTHLY_LIMIT = 9500
 MAX_CHARS_PER_REPLY = 600

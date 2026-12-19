@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -32,8 +32,8 @@ DEFAULTS = {
     "telegram_blocked": [],
     "telegram_enabled": True,
     "eleven_key": "",
-    "eleven_voice_id": "",
-    "eleven_model": "eleven_multilingual_v2",
+    "eleven_voice_id": "JBFqnCBsd6RMkjVDRZzb",
+    "eleven_model": "eleven_turbo_v2_5",
     "eleven_chars_used": 0,
     "eleven_month": "",
     "gmail_address": "",
