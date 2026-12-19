@@ -18,6 +18,12 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+try:                                   # Arabic text in the log on a cp1252 console
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 FAILURES: list[str] = []
 
 
@@ -148,8 +154,18 @@ def test_ui() -> None:
     shots = sorted(p.name for p in out.glob("*.png"))
     check("renders the window", code == 0 and "01-main-ar.png" in shots, str(shots))
     for name in shots:
-        size = (out / name).stat().st_size
-        check(f"screenshot {name} is a real image", size > 3000, f"{size} bytes")
+        path = out / name
+        size = path.stat().st_size
+        width = height = 0
+        try:
+            from PIL import Image
+            with Image.open(path) as image:
+                width, height = image.size
+        except Exception:
+            pass
+        check(f"screenshot {name} is a real image",
+              size > 1200 and width >= 300 and height >= 120,
+              f"{size} bytes, {width}x{height}")
     app.processEvents()
 
 
