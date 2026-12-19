@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -23,6 +23,12 @@ DEFAULTS = {
     "groq_text_model": "llama-3.3-70b-versatile",
     "groq_vision_model": "meta-llama/llama-4-scout-17b-16e-instruct",
     "stt_model": "whisper-large-v3-turbo",
+    "todoery_key": "",
+    "todoery_base": "",
+    "calendar_ics": "",
+    "telegram_token": "",
+    "telegram_chat_id": "",
+    "telegram_enabled": True,
     "voice_reply": True,
     "voice_input": True,
     "autostart": True,

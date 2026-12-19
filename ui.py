@@ -33,6 +33,7 @@ from voice import Speaker, has_arabic, listen
 class AskWorker(QThread):
     done = pyqtSignal(dict)
     status = pyqtSignal(str)
+    delta = pyqtSignal(str)
 
     def __init__(self, brain: Brain, text: str, screen: bool = False) -> None:
         super().__init__()
@@ -42,7 +43,8 @@ class AskWorker(QThread):
 
     def run(self) -> None:
         try:
-            result = self.brain.ask(self.text, screen_hint=self.screen)
+            result = self.brain.ask(self.text, screen_hint=self.screen,
+                                    on_delta=self.delta.emit)
         except BrainError as exc:
             result = {"text": str(exc), "images": [], "ms": 0, "error": True}
         except Exception as exc:                       # never lose the window
@@ -77,7 +79,10 @@ class TestWorker(QThread):
     def run(self) -> None:
         try:
             answer = self.brain.ask("قول كلمة واحدة بس: تمام")
-            self.result.emit("شغال ✅  " + (answer.get("text") or "")[:60])
+            first = answer.get("ttft_ms") or 0
+            total = answer.get("total_ms") or answer.get("ms") or 0
+            self.result.emit(f"شغال ✅ {answer.get('model') or ''} — أول كلمة "
+                             f"{first / 1000:.1f}s، الإجابة كلها {total / 1000:.1f}s")
         except BrainError as exc:
             self.result.emit("مش شغال ❌  " + str(exc)[:200])
         except Exception as exc:
@@ -101,6 +106,7 @@ class Bubble(QFrame):
         metrics = QFontMetrics(probe)
         width = metrics.boundingRect(0, 0, 340, 10000, Qt.TextWordWrap, text).width()
         label.setFixedWidth(max(90, min(380, width + 30)))
+        self._label = label
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(label)
@@ -132,11 +138,13 @@ class ChatArea(QScrollArea):
         else:
             row_layout.addWidget(bubble)
             row_layout.addStretch(1)
+        bubble.row = row
         self._layout.insertWidget(self._layout.count() - 1, row)
         QTimer.singleShot(30, self.scroll_bottom)
-        return row
+        return bubble
 
-    def remove(self, row) -> None:
+    def remove(self, item) -> None:
+        row = getattr(item, "row", item)
         if row is not None:
             self._layout.removeWidget(row)
             row.setParent(None)
@@ -279,6 +287,36 @@ class SettingsDialog(QDialog):
         model_hint.setObjectName("Hint")
         layout.addWidget(model_hint)
 
+        layout.addWidget(self._section("الربط (اختياري)"))
+        todoery_label = QLabel("مفتاح تودوري — من التطبيق: إعدادات ← ربط اللابتوب ← انسخ المفتاح")
+        todoery_label.setObjectName("Hint")
+        todoery_label.setWordWrap(True)
+        layout.addWidget(todoery_label)
+        self.todoery = QLineEdit(cfg.get("todoery_key"))
+        self.todoery.setLayoutDirection(Qt.LeftToRight)
+        self.todoery.setPlaceholderText("مفتاح ربط تودوري")
+        layout.addWidget(self.todoery)
+
+        calendar_label = QLabel("لينك كالندر — جوجل كالندر (على الويب) ← إعدادات التقويم ← "
+                                "«العنوان السري بصيغة iCal» ← انسخه")
+        calendar_label.setObjectName("Hint")
+        calendar_label.setWordWrap(True)
+        layout.addWidget(calendar_label)
+        self.calendar = QLineEdit(cfg.get("calendar_ics"))
+        self.calendar.setLayoutDirection(Qt.LeftToRight)
+        self.calendar.setPlaceholderText("https://calendar.google.com/calendar/ical/…/basic.ics")
+        layout.addWidget(self.calendar)
+
+        telegram_label = QLabel("تليجرام — بوت جديد من @BotFather (/newbot) وابعت التوكن هنا، "
+                                "وبعدها ابعت للبوت أول رسالة من موبايلك")
+        telegram_label.setObjectName("Hint")
+        telegram_label.setWordWrap(True)
+        layout.addWidget(telegram_label)
+        self.telegram = QLineEdit(cfg.get("telegram_token"))
+        self.telegram.setLayoutDirection(Qt.LeftToRight)
+        self.telegram.setPlaceholderText("123456789:AA…")
+        layout.addWidget(self.telegram)
+
         layout.addWidget(self._section("السلوك"))
         self.voice_reply = QCheckBox("يرد عليّ بالصوت")
         self.voice_reply.setChecked(bool(cfg.get("voice_reply")))
@@ -343,6 +381,10 @@ class SettingsDialog(QDialog):
         if getattr(self, "gemini_model", None) is not None:
             self.cfg.set("gemini_model", self.gemini_model.text().strip() or "gemini-3.5-flash-lite")
             self.cfg.set("groq_text_model", self.groq_model.text().strip() or "llama-3.3-70b-versatile")
+        if getattr(self, "todoery", None) is not None:
+            self.cfg.set("todoery_key", self.todoery.text().strip())
+            self.cfg.set("calendar_ics", self.calendar.text().strip())
+            self.cfg.set("telegram_token", self.telegram.text().strip())
         self.cfg.set("gemini_key", self.gemini.text().strip())
         self.cfg.set("groq_key", self.groq.text().strip())
         self.cfg.set("provider", self.provider.currentData())
@@ -401,6 +443,7 @@ class MainWindow(QWidget):
             self._setup_tray()
             self._setup_hotkeys()
             self._setup_orb()
+            self._start_telegram()
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
 
@@ -545,6 +588,28 @@ class MainWindow(QWidget):
             log(f"hotkeys failed: {exc}")
 
     # -------------------------------------------------------------------- orb
+    def _start_telegram(self) -> None:
+        token = (self.cfg.get("telegram_token") or "").strip()
+        if not token or not self.cfg.get("telegram_enabled") or self.headless:
+            return
+        try:
+            from telegram_bridge import TelegramBridge
+            if getattr(self, "telegram", None) is not None:
+                self.telegram.stop()
+            self.telegram = TelegramBridge(self.cfg, self._answer_telegram)
+            self.telegram.start()
+        except Exception as exc:
+            log(f"telegram bridge failed: {exc}")
+
+    def _answer_telegram(self, text: str) -> str:
+        try:
+            result = self.brain.ask(text)
+            return (result.get("text") or "").strip() or "(مفيش رد)"
+        except BrainError as exc:
+            return str(exc)
+        except Exception as exc:
+            return f"حصلت مشكلة: {exc}"
+
     def _setup_orb(self) -> None:
         self.orb = StatusOrb(self.cfg, self)
         self.orb.clicked.connect(self.show_window)
@@ -615,28 +680,66 @@ class MainWindow(QWidget):
         self.set_status("بيفكر…")
         self.set_state("thinking")
         self._thinking = self.chat.add("بيفكر…", "tool")
+        self._reply_bubble = None
+        self._stream_text = ""
+        self._tts_buffer = ""
         self._worker = AskWorker(self.brain, question, screen)
+        self._worker.delta.connect(self.on_delta)
         self._worker.done.connect(self.on_answer)
         self._worker.status.connect(self.set_status)
         self._worker.start()
+
+    def on_delta(self, chunk: str) -> None:
+        if not chunk:
+            return
+        if self._reply_bubble is None:
+            self.chat.remove(getattr(self, "_thinking", None))
+            self._thinking = None
+            self._reply_bubble = self.chat.add("", "bot")
+        self._stream_text += chunk
+        self._reply_bubble.set_text(self._stream_text)
+        self.chat.scroll_bottom()
+        self.set_state("speaking")
+        if self.cfg.get("voice_reply"):
+            self._speak_stream()
+
+    def _speak_stream(self) -> None:
+        """Say each finished sentence while the rest is still being written."""
+        text = self._stream_text[len(self._spoken or ""):]
+        cut = max(text.rfind("."), text.rfind("!"), text.rfind("?"),
+                  text.rfind("؟"), text.rfind(chr(10)))
+        if cut >= 14:
+            piece = text[:cut + 1].strip()
+            self._spoken = (self._spoken or "") + text[:cut + 1]
+            if piece:
+                self.speaker.say(piece, enabled=True)
 
     def on_answer(self, result: dict) -> None:
         self.chat.remove(getattr(self, "_thinking", None))
         self._thinking = None
         text = (result.get("text") or "").strip() or "(مفيش رد)"
-        self.add_message(text, "bot")
+        if self._reply_bubble is not None:
+            self._reply_bubble.set_text(text)
+            self._reply_bubble = None
+        else:
+            self.add_message(text, "bot")
+        if self.cfg.get("voice_reply") and not result.get("error"):
+            tail = text[len(self._spoken or ""):].strip()
+            if tail:
+                self.speaker.say(tail, enabled=True)
+        self._spoken = ""
         self.set_busy(False)
-        ms = result.get("ms") or 0
-        if ms:
-            self.set_status(f"{self._ready_text()} • {ms / 1000:.1f}s")
+        first = result.get("ttft_ms") or 0
+        total = result.get("total_ms") or result.get("ms") or 0
+        if total:
+            label = f"{self._ready_text()} • أول كلمة {first / 1000:.1f}s • الإجابة {total / 1000:.1f}s"
+            self.set_status(label)
         if result.get("error"):
             self.set_state("error")
             QTimer.singleShot(4000, lambda: self.set_state("idle"))
         else:
             self.set_state("speaking")
             QTimer.singleShot(2600, lambda: self.set_state("idle"))
-        if self.cfg.get("voice_reply") and not result.get("error"):
-            self.speaker.say(text, enabled=True)
 
     # ------------------------------------------------------------------ voice
     def start_listening(self) -> None:
@@ -678,6 +781,7 @@ class MainWindow(QWidget):
                 log(f"autostart failed: {exc}")
             self.set_status(self._ready_text())
             self.toggle_orb(bool(self.cfg.get("orb_visible")))
+            self._start_telegram()
             if getattr(self, "orb_action", None) is not None:
                 self.orb_action.setChecked(bool(self.cfg.get("orb_visible")))
             self.add_message("تمام، الإعدادات اتحفظت.", "tool")
@@ -785,6 +889,7 @@ def render_screens(outdir: str) -> int:
     window.grab().save(str(target / "02-main-en.png"))
 
     settings = SettingsDialog(cfg)
+    settings.resize(500, 820)
     settings.show()
     QApplication.processEvents()
     settings.grab().save(str(target / "03-settings.png"))

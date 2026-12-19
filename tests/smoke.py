@@ -145,6 +145,93 @@ def test_brain_fast_path() -> None:
         check("fast path ignores unknown apps", result is None)
 
 
+def test_streaming() -> None:
+    """The app's own latency: a local server streams chunks, we time the first one."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for word in ("تمام", " يا", " عمر"):
+                body = ('data: {"choices":[{"delta":{"content":"%s"}}]}\n\n' % word)
+                self.wfile.write(body.encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.12)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    from providers import GeminiProvider, GroqProvider
+    seen = []
+    started = time.time()
+    result = GroqProvider("test", "m", "m", base=f"http://127.0.0.1:{port}").stream(
+        "system", [{"role": "user", "text": "hi"}], [],
+        lambda chunk: seen.append((round((time.time() - started) * 1000), chunk)))
+    server.shutdown()
+    check("streams text as it arrives", result["text"] == "تمام يا عمر", result["text"])
+    check("streams in pieces, not one block", len(seen) == 3, str(seen))
+    check("first piece arrives immediately", seen and seen[0][0] < 400, str(seen[:1]))
+    print(f"  note app-side time to first token: {seen[0][0] if seen else -1} ms, "
+          f"whole reply {result['total_ms']} ms")
+
+    # Gemini's streaming format is different; make sure its parser works too.
+    class GeminiHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for word in ("أهلاً", " بيك"):
+                body = ('data: {"candidates":[{"content":{"parts":[{"text":"%s"}]}}]}\n\n' % word)
+                self.wfile.write(body.encode("utf-8"))
+                self.wfile.flush()
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    gem = HTTPServer(("127.0.0.1", 0), GeminiHandler)
+    port2 = gem.server_address[1]
+    threading.Thread(target=gem.serve_forever, daemon=True).start()
+    gseen = []
+    gres = GeminiProvider("test", "gemini-3.5-flash-lite", base=f"http://127.0.0.1:{port2}").stream(
+        "system", [{"role": "user", "text": "hi"}], [], lambda chunk: gseen.append(chunk))
+    gem.shutdown()
+    check("gemini stream parses", gres["text"] == "أهلاً بيك", gres["text"])
+
+
+def test_integrations() -> None:
+    import datetime
+    import integrations
+    names = integrations.catalogue()
+    for name in ("todoery_today", "calendar_week", "send_telegram"):
+        check(f"registry has {name}", name in names)
+    today = datetime.datetime.now().replace(hour=10, minute=30, second=0, microsecond=0)
+    stamp = today.strftime("%Y%m%dT%H%M%S")
+    ics = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
+           f"DTSTART;TZID=Africa/Cairo:{stamp}\r\nSUMMARY:مكالمة ديسكورد\r\n"
+           "LOCATION:أونلاين\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    events = integrations._parse_ics(ics, 1)
+    check("reads an iCal event", len(events) == 1 and events[0]["title"] == "مكالمة ديسكورد",
+          str(events)[:120])
+    state = {"tasks": [
+        {"id": "1", "title": "مذاكرة رياضة", "cat": "c1", "due": datetime.date.today().isoformat()},
+        {"id": "2", "title": "خلصت", "done": True},
+        {"id": "3", "title": "شغل بكرة", "due": (datetime.date.today() + datetime.timedelta(days=1)).isoformat()},
+    ], "cats": [{"id": "c1", "name": "دراسة"}]}
+    text = integrations._format_tasks(state, integrations._open_tasks(state), "مهام النهارده:")
+    check("formats todoery tasks", "مذاكرة رياضة" in text and "خلصت" not in text, text[:120])
+
+
 def test_ui() -> None:
     from PyQt5.QtWidgets import QApplication
     import ui
@@ -174,6 +261,7 @@ def main() -> int:
     print("Jarvis smoke test")
     for label, fn in [("config", test_config), ("safety", test_safety),
                       ("protocol", test_protocol), ("tools", test_tools),
+                      ("streaming", test_streaming), ("integrations", test_integrations),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)

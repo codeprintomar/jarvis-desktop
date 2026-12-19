@@ -140,13 +140,22 @@ def listen(groq_key: str = "", max_seconds: float = 12.0) -> str:
 # ------------------------------------------------------------------- speaking
 
 class Speaker:
-    """Non-blocking text-to-speech for the chat window."""
+    """Text-to-speech that plays one piece after another, in order.
+
+    The chat window feeds it sentence by sentence while the model is still
+    writing, so the first sentence is heard while the rest is being generated.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._queue: "list[str]" = []
+        self._wake = threading.Event()
+        self._stop = False
         self._player = None
         self._temp_files: list[str] = []
         self._engine = None
+        self._worker = threading.Thread(target=self._loop, daemon=True)
+        self._worker.start()
 
     # -- Qt media player (mp3 from edge-tts)
     def _ensure_player(self):
@@ -162,22 +171,30 @@ class Speaker:
         if not enabled or not text:
             return
         text = re.sub(r"```.*?```", " ", text, flags=re.S)
-        text = re.sub(r"[#*_>`]", "", text)[:600]
-        threading.Thread(target=self._speak_worker, args=(text,), daemon=True).start()
-
-    def _speak_worker(self, text: str) -> None:
-        if not self._lock.acquire(blocking=False):
+        text = re.sub(r"[#*_>`]", "", text).strip()[:600]
+        if not text:
             return
-        try:
-            path = self._edge_mp3(text)
-            if path:
-                self._play(path)
-            else:
-                self._sapi(text)
-        except Exception as exc:
-            log(f"tts failed: {exc}")
-        finally:
-            self._lock.release()
+        with self._lock:
+            self._queue.append(text)
+        self._wake.set()
+
+    def _loop(self) -> None:
+        while not self._stop:
+            self._wake.wait(1.0)
+            self._wake.clear()
+            while True:
+                with self._lock:
+                    if not self._queue:
+                        break
+                    text = self._queue.pop(0)
+                try:
+                    path = self._edge_mp3(text)
+                    if path:
+                        self._play(path)
+                    else:
+                        self._sapi(text)
+                except Exception as exc:
+                    log(f"tts failed: {exc}")
 
     def _edge_mp3(self, text: str):
         try:
@@ -217,7 +234,12 @@ class Speaker:
         except Exception as exc:
             log(f"sapi tts failed: {exc}")
 
+    def clear(self) -> None:
+        with self._lock:
+            self._queue.clear()
+
     def stop(self) -> None:
+        self.clear()
         try:
             if self._player is not None:
                 self._player.stop()

@@ -137,7 +137,11 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.1.0, the laptop assistant.
+            --notes "Jarvis 1.2.0, the laptop assistant.
+
+          New in 1.2.0: answers stream in as they are written (first words in about a second), Groq is the fast
+          default for chat and Gemini handles anything with an image; Todoery tasks, Google Calendar (iCal feed)
+          and a Telegram bot are wired in as tools.
 
           New in 1.1.0: runs in the background from the tray, and a small floating circle shows its state
           (blue = idle, green = listening, amber dots = thinking, purple = replying, red = a problem).
