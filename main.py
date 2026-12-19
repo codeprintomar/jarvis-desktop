@@ -27,6 +27,13 @@ def _log_crash(exc_type, exc_value, exc_tb) -> None:
 
 
 def main() -> int:
+    # Before anything else: no Arabic text may reach the Windows console codec.
+    import config as config_module
+    config_module.utf8_stdio()
+    import threading
+    threading.excepthook = lambda args: config_module.log(
+        f"thread crash: {args.exc_type.__name__}: {args.exc_value}")
+
     parser = argparse.ArgumentParser(prog="Jarvis", add_help=True)
     parser.add_argument("--tray", action="store_true", help="start hidden in the tray")
     parser.add_argument("--demo", action="store_true", help="show a sample conversation")

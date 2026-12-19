@@ -337,6 +337,56 @@ def test_model_chain() -> None:
         check("no keys is reported clearly", "مفتاح" in str(exc), str(exc)[:60])
 
 
+def test_settings_utf8() -> None:
+    """Arabic commas, sentences and emoji must survive a save and a reload."""
+    import io
+    import config
+
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    tricky = "مفتاح، فيه فاصلة عربية، وجملة كاملة، ورمز 🚀 وأخوه ✅"
+    cfg = config.Config()
+    cfg.set("gemini_key", tricky)
+    cfg.set("calendar_ics", "https://example.com/تقويم/basic.ics")
+    cfg.set("todoery_key", "مفتاح،تودوري")
+    saved = cfg.save()
+    check("settings save reports success", saved is True, str(saved))
+    raw = (temp / "jarvis_config.json").read_bytes()
+    check("settings file is utf-8 on disk", tricky.encode("utf-8") in raw)
+    reloaded = config.Config()
+    check("settings round-trip keeps the Arabic comma",
+          reloaded.get("gemini_key") == tricky, reloaded.get("gemini_key")[:40])
+    check("settings round-trip keeps an Arabic url",
+          reloaded.get("calendar_ics") == "https://example.com/تقويم/basic.ics")
+
+    config.add_fact("عمر، بيحب القهوة السادة ☕")
+    facts = [item.get("text") for item in config.load_memory().get("facts", [])]
+    check("memory round-trip keeps emoji", any("☕" in (text or "") for text in facts))
+
+    # The console on his Windows is cp1256; nothing may crash because of it.
+    original_out, original_err = sys.stdout, sys.stderr
+    fake = io.TextIOWrapper(io.BytesIO(), encoding="cp1256", errors="strict")
+    sys.stdout = fake
+    sys.stderr = fake
+    problem = None
+    try:
+        config.utf8_stdio()
+        print("عربي، جملة كاملة 🚀")
+        sys.stdout.flush()
+        config.log("سطر عربي، فيه فاصلة 🚀")
+    except Exception as exc:                     # noqa: BLE001 - that is the test
+        problem = str(exc)
+    finally:
+        sys.stdout, sys.stderr = original_out, original_err
+    check("printing Arabic never hits the console codec", problem is None, problem or "")
+
+    # A save into a folder that cannot be written must report, not crash.
+    class Broken:
+        parent = Path("/nonexistent/jarvis")
+    result = config._write_json(Path("/nonexistent/jarvis/jarvis_config.json"), {"a": "ب،ج"})
+    check("a failed save is reported, not raised", result is False, str(result))
+
+
 def test_security() -> None:
     """Nothing remote and nothing read off a page may touch the machine."""
     import config
@@ -430,7 +480,7 @@ def main() -> int:
                       ("protocol", test_protocol), ("tools", test_tools),
                       ("streaming", test_streaming), ("integrations", test_integrations),
                       ("browsing", test_browsing), ("models", test_model_chain),
-                      ("security", test_security),
+                      ("security", test_security), ("utf-8", test_settings_utf8),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)

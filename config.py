@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -72,20 +72,29 @@ def _read_json(path: Path, fallback):
         return fallback
 
 
-def _write_json(path: Path, data) -> None:
-    """Write atomically so a crash never leaves a half-written settings file."""
+def _write_json(path: Path, data) -> bool:
+    """Write atomically, always as UTF-8, and never raise into the window.
+
+    Arabic text, commas, emoji - all of it is written as UTF-8 explicitly, so
+    the Windows console code page (cp1256, cp437) never gets a say.
+    """
     tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".jarvis-", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
-    except OSError:
+        return True
+    except Exception as exc:                    # noqa: BLE001 - saving must not crash
         try:
             if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
         except OSError:
             pass
+        log(f"config write failed: {type(exc).__name__}: {exc}")
+        return False
 
 
 class Config:
@@ -107,8 +116,8 @@ class Config:
         if not self.data.get("groq_key"):
             self.data["groq_key"] = os.environ.get("GROQ_API_KEY", "")
 
-    def save(self) -> None:
-        _write_json(config_path(), self.data)
+    def save(self) -> bool:
+        return _write_json(config_path(), self.data)
 
     def get(self, key, default=None):
         return self.data.get(key, DEFAULTS.get(key, default))
@@ -131,8 +140,8 @@ def load_memory() -> dict:
     return data
 
 
-def save_memory(data: dict) -> None:
-    _write_json(memory_path(), data)
+def save_memory(data: dict) -> bool:
+    return _write_json(memory_path(), data)
 
 
 def add_fact(text: str, source: str = "user") -> str:
@@ -171,7 +180,37 @@ def _now() -> str:
 def log(message: str) -> None:
     """Append one line to jarvis.log; never raise because of logging."""
     try:
-        with open(log_path(), "a", encoding="utf-8") as fh:
+        with open(log_path(), "a", encoding="utf-8", errors="replace") as fh:
             fh.write(f"{_now()}  {message}\n")
-    except OSError:
+    except Exception:                           # noqa: BLE001 - logging must not crash
         pass
+
+
+def utf8_stdio() -> None:
+    """Make the console UTF-8 (or silent) before anything can print Arabic.
+
+    A frozen windowed program has no stdout at all, and a console one is on the
+    Windows code page. Either way, text must never hit the locale codec.
+    """
+    class _Silent:
+        encoding = "utf-8"
+        errors = "replace"
+
+        def write(self, *_args, **_kwargs):
+            return 0
+
+        def flush(self):
+            return None
+
+        def isatty(self):
+            return False
+
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None:
+            setattr(sys, name, _Silent())
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            setattr(sys, name, _Silent())

@@ -458,12 +458,24 @@ class SettingsDialog(QDialog):
         self.worker.start()
 
     def _save(self) -> None:
-        self._apply_fields()
-        self.cfg.set("voice_reply", self.voice_reply.isChecked())
-        self.cfg.set("autostart", self.autostart.isChecked())
-        self.cfg.set("orb_visible", self.orb_visible.isChecked())
-        self.cfg.set("close_to_tray", self.close_to_tray.isChecked())
-        self.cfg.save()
+        try:
+            self._apply_fields()
+            self.cfg.set("voice_reply", self.voice_reply.isChecked())
+            self.cfg.set("autostart", self.autostart.isChecked())
+            self.cfg.set("orb_visible", self.orb_visible.isChecked())
+            self.cfg.set("close_to_tray", self.close_to_tray.isChecked())
+            saved = self.cfg.save()
+            if saved is False:
+                raise OSError("مقدرتش أكتب ملف الإعدادات جنب البرنامج. "
+                              "اتأكد إن الفولدر مش محمي من الكتابة.")
+        except Exception as exc:
+            log(f"settings save failed: {exc}")
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("الإعدادات")
+            box.setText("الإعدادات متحفظتش:\n" + str(exc)[:400])
+            box.exec_()
+            return
         self.accept()
 
 
