@@ -449,6 +449,68 @@ def test_security() -> None:
     check("a refused chat never reaches the brain", not answered, str(answered))
 
 
+def test_assistant() -> None:
+    import assistant
+    import config
+    import mail
+    import speech
+
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    cfg = config.Config()
+
+    status = assistant.device_status()
+    check("device status answers", "المعالج" in status and "القرص" in status, status[:80])
+
+    sheet = temp / "marks.csv"
+    sheet.write_text("الاسم,الدرجة\nعمر,18\nسارة,20\n", encoding="utf-8")
+    table = assistant.read_table(str(sheet))
+    check("reads a csv table", "عمر" in table and "18" in table, table[:80])
+
+    folder = temp / "notes"
+    folder.mkdir()
+    (folder / "a.txt").write_text("درس البلاغة النهاردة", encoding="utf-8")
+    (folder / "b.txt").write_text("حاجة تانية خالص", encoding="utf-8")
+    found = assistant.search_in_files(str(folder), "البلاغة")
+    check("searches inside files", "a.txt" in found and "b.txt" not in found, found[:100])
+
+    report = assistant.make_report("تقرير تجربة", ["سطر أول", "سطر تاني"],
+                                   str(temp / "report.pdf"))
+    check("writes a pdf report", (temp / "report.pdf").is_file(), report[:80])
+
+    long_text = "جملة أولى. " * 80
+    check("long answers are shortened before speaking",
+          len(speech.short_version(long_text)) <= speech.MAX_CHARS_PER_REPLY + 5)
+    cfg.set("eleven_key", "k")
+    cfg.set("eleven_voice_id", "v")
+    cfg.set("eleven_month", speech.month_key())
+    cfg.set("eleven_chars_used", speech.MONTHLY_LIMIT - 5)
+    check("stops speaking when the month is used up", speech.remaining(cfg) == 5,
+          str(speech.remaining(cfg)))
+
+    header = "=?utf-8?b?2LnZhdix?= <omar@example.com>"
+    subject = "=?utf-8?q?=D9=85=D9=88=D8=B6=D9=88=D8=B9?="
+    expected_subject = "".join(chr(c) for c in (0x645, 0x648, 0x636, 0x648, 0x639))
+    body_line = "plain body line for the test"
+    lines = [
+        "From: " + header,
+        "Subject: " + subject,
+        "Date: Sat, 19 Dec 2026 12:00:00 +0200",
+        "Content-Type: text/plain; charset=utf-8",
+        "",
+        body_line,
+    ]
+    import email as email_module
+    parsed = email_module.message_from_string(chr(10).join(lines))
+    body = mail._body_text(parsed, 500)
+    check("reads an email body", body_line in body, body[:40])
+    check("decodes an arabic subject", mail._decode(parsed.get("Subject")) == expected_subject,
+          mail._decode(parsed.get("Subject")))
+    listing = mail.format_list([{"id": "1", "subject": "موضوع", "from": "عمر",
+                                 "date": "اليوم", "snippet": "نص"}], "الميل:")
+    check("formats the inbox list", "موضوع" in listing and "عمر" in listing, listing[:60])
+
+
 def test_ui() -> None:
     from PyQt5.QtWidgets import QApplication
     import ui
@@ -481,6 +543,7 @@ def main() -> int:
                       ("streaming", test_streaming), ("integrations", test_integrations),
                       ("browsing", test_browsing), ("models", test_model_chain),
                       ("security", test_security), ("utf-8", test_settings_utf8),
+                      ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)

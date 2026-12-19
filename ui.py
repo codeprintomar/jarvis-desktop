@@ -323,6 +323,45 @@ class SettingsDialog(QDialog):
         model_hint.setObjectName("Hint")
         layout.addWidget(model_hint)
 
+        layout.addWidget(self._section("الصوت (ElevenLabs)"))
+        eleven_label = QLabel("مفتاح ElevenLabs + الـVoice ID. لو فاضي هيستخدم صوت الجهاز.")
+        eleven_label.setObjectName("Hint")
+        eleven_label.setWordWrap(True)
+        layout.addWidget(eleven_label)
+        self.eleven_key = QLineEdit(cfg.get("eleven_key"))
+        self.eleven_key.setEchoMode(QLineEdit.Password)
+        self.eleven_key.setLayoutDirection(Qt.LeftToRight)
+        self.eleven_key.setPlaceholderText("xi-api-key")
+        layout.addWidget(self.eleven_key)
+        self.eleven_voice = QLineEdit(cfg.get("eleven_voice_id"))
+        self.eleven_voice.setLayoutDirection(Qt.LeftToRight)
+        self.eleven_voice.setPlaceholderText("Voice ID (مثلًا 21m00Tcm4TlvDq8ikWAM)")
+        layout.addWidget(self.eleven_voice)
+        try:
+            import speech as speech_module
+            note = speech_module.status_text(cfg)
+        except Exception:
+            note = ""
+        self.speech_note = QLabel(note)
+        self.speech_note.setObjectName("Hint")
+        self.speech_note.setWordWrap(True)
+        layout.addWidget(self.speech_note)
+
+        layout.addWidget(self._section("الميل (قراءة بس)"))
+        mail_label = QLabel("عنوان الجيميل + «كلمة مرور التطبيق» من myaccount.google.com/apppasswords")
+        mail_label.setObjectName("Hint")
+        mail_label.setWordWrap(True)
+        layout.addWidget(mail_label)
+        self.gmail_address = QLineEdit(cfg.get("gmail_address"))
+        self.gmail_address.setLayoutDirection(Qt.LeftToRight)
+        self.gmail_address.setPlaceholderText("name@gmail.com")
+        layout.addWidget(self.gmail_address)
+        self.gmail_password = QLineEdit(cfg.get("gmail_app_password"))
+        self.gmail_password.setEchoMode(QLineEdit.Password)
+        self.gmail_password.setLayoutDirection(Qt.LeftToRight)
+        self.gmail_password.setPlaceholderText("16 حرف من جوجل")
+        layout.addWidget(self.gmail_password)
+
         layout.addWidget(self._section("الربط (اختياري)"))
         todoery_label = QLabel("مفتاح تودوري — من التطبيق: إعدادات ← ربط اللابتوب ← انسخ المفتاح")
         todoery_label.setObjectName("Hint")
@@ -374,6 +413,10 @@ class SettingsDialog(QDialog):
         self.orb_visible.setChecked(bool(cfg.get("orb_visible")))
         self.close_to_tray = QCheckBox("لما أقفل النافذة يفضل شغال في التراي")
         self.close_to_tray.setChecked(bool(cfg.get("close_to_tray")))
+        self.briefing = QCheckBox("ملخص الصباح أول ما أفتح البرنامج")
+        self.briefing.setChecked(bool(cfg.get("briefing_on_start")))
+        self.reminders = QCheckBox("ينبهني قبل المواعيد ويحذرني لو الجهاز تعبان")
+        self.reminders.setChecked(bool(cfg.get("reminders_enabled")))
         self.confirm = QCheckBox("يسألني قبل أي أمر خطير")
         self.confirm.setChecked(bool(cfg.get("confirm_dangerous")))
         self.confirm.setEnabled(False)
@@ -381,6 +424,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.autostart)
         layout.addWidget(self.orb_visible)
         layout.addWidget(self.close_to_tray)
+        layout.addWidget(self.briefing)
+        layout.addWidget(self.reminders)
         layout.addWidget(self.confirm)
 
         self.test_label = QLabel("")
@@ -429,6 +474,13 @@ class SettingsDialog(QDialog):
         if getattr(self, "gemini_model", None) is not None:
             self.cfg.set("gemini_model", self.gemini_model.text().strip() or "gemini-3.5-flash-lite")
             self.cfg.set("groq_text_model", self.groq_model.text().strip() or "llama-3.3-70b-versatile")
+        if getattr(self, "eleven_key", None) is not None:
+            self.cfg.set("eleven_key", self.eleven_key.text().strip())
+            self.cfg.set("eleven_voice_id", self.eleven_voice.text().strip())
+            self.cfg.set("gmail_address", self.gmail_address.text().strip())
+            self.cfg.set("gmail_app_password", self.gmail_password.text().strip())
+            self.cfg.set("briefing_on_start", self.briefing.isChecked())
+            self.cfg.set("reminders_enabled", self.reminders.isChecked())
         if getattr(self, "todoery", None) is not None:
             self.cfg.set("todoery_key", self.todoery.text().strip())
             self.cfg.set("calendar_ics", self.calendar.text().strip())
@@ -484,18 +536,20 @@ class SettingsDialog(QDialog):
 class MainWindow(QWidget):
     hotkey_toggle = pyqtSignal()
     hotkey_screen = pyqtSignal()
+    briefing_ready = pyqtSignal(str)
 
     def __init__(self, cfg: Config, headless: bool = False, welcome: bool = True) -> None:
         super().__init__()
         self.cfg = cfg
         self.headless = headless
         self.brain = Brain(cfg, confirm_cb=self.ask_confirm, on_status=self.set_status)
-        self.speaker = Speaker()
+        self.speaker = Speaker(cfg)
         self._busy = False
         self._worker = None
         self._listen_worker = None
         self._hotkey_listener = None
         self._tray = None
+        self._watch = None
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
@@ -509,6 +563,8 @@ class MainWindow(QWidget):
             self._setup_hotkeys()
             self._setup_orb()
             self._start_telegram()
+            self._start_watch()
+            QTimer.singleShot(1500, self._maybe_briefing)
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
 
@@ -653,6 +709,52 @@ class MainWindow(QWidget):
             log(f"hotkeys failed: {exc}")
 
     # -------------------------------------------------------------------- orb
+    def _start_watch(self) -> None:
+        if self.headless or self._watch is not None:
+            return
+        try:
+            import assistant
+            self._watch = assistant.ReminderWatch(self.cfg, self._notify)
+            self._watch.start()
+        except Exception as exc:
+            log(f"reminder watch failed: {exc}")
+
+    def _notify(self, text: str) -> None:
+        """A tray balloon plus a line in the chat, for things worth interrupting."""
+        if self._tray is not None:
+            try:
+                self._tray.showMessage("Jarvis", text, QSystemTrayIcon.Information, 9000)
+            except Exception:
+                pass
+        self.add_message(text, "tool")
+
+    def _maybe_briefing(self) -> None:
+        if self.headless or not self.cfg.get("briefing_on_start"):
+            return
+        today = datetime.date.today().isoformat()
+        if self.cfg.get("last_briefing") == today:
+            return
+        if not (self.cfg.get("calendar_ics") or self.cfg.get("todoery_key")):
+            return
+        self.cfg.set("last_briefing", today)
+        self.cfg.save()
+
+        def work() -> None:
+            try:
+                import assistant
+                text = assistant.morning_briefing(self.cfg)
+            except Exception as exc:
+                text = f"مقدرتش أعمل الملخص: {exc}"
+            self.briefing_ready.emit(text)
+
+        self.briefing_ready.connect(self._show_briefing)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_briefing(self, text: str) -> None:
+        self.add_message("صباح الخير 👋\n" + text, "bot")
+        if self.cfg.get("voice_reply"):
+            self.speaker.say("صباح الخير. " + text, enabled=True)
+
     def _start_telegram(self) -> None:
         token = (self.cfg.get("telegram_token") or "").strip()
         if not token or not self.cfg.get("telegram_enabled") or self.headless:

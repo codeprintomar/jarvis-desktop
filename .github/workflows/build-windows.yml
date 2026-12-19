@@ -137,7 +137,12 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.4.1, the laptop assistant.
+            --notes "Jarvis 1.5.0, the laptop assistant.
+
+          New in 1.5.0: ElevenLabs voice (with the built-in voice as fallback), read-only Gmail, smart reminders
+          for appointments and heavy devices, device monitor (CPU/RAM/GPU/disk), spreadsheets and file search,
+          PDF/CSV reports, Spotify, a morning briefing, code writing, and clipboard on demand.
+          Fix from 1.4.1 is included: settings save as UTF-8 on any Windows code page.
 
           Fix: saving settings with Arabic text no longer fails on the Windows code page. Settings, memory and
           the log are always written as UTF-8, and the console is switched to UTF-8 at start.

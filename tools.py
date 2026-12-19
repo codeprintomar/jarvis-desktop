@@ -569,11 +569,12 @@ MUTATING = {
     "lock_pc": "هيقفل الجهاز",
     "clipboard_set": "هيكتب نص على الكليبورد",
     "set_autostart": "هيغيّر التشغيل التلقائي",
+    "write_file": "هيكتب ملف على الجهاز",
 }
 
 # Never available to a remote (Telegram) request.
 REMOTE_BLOCKED = {"look_screen", "run_command", "open_app", "open_url", "media",
-                  "lock_pc", "clipboard_set", "set_autostart"}
+                  "lock_pc", "clipboard_set", "set_autostart", "write_file"}
 
 
 def describe_target(name: str, args: dict) -> str:
@@ -588,6 +589,8 @@ def describe_target(name: str, args: dict) -> str:
         return str(args.get("text", ""))[:300]
     if name == "media":
         return str(args.get("action", ""))
+    if name == "write_file":
+        return str(args.get("path", ""))
     return ""
 
 
@@ -637,6 +640,20 @@ def run_action(name: str, args: dict, confirm_cb=None, origin: str = "local",
         return clipboard_get(), []
     if name == "clipboard_set":
         return clipboard_set(str(args.get("text", ""))), []
+    if name == "write_file":
+        path = str(args.get("path", "")).strip().strip('"')
+        content = str(args.get("content", ""))
+        if not path:
+            return "مفيش مسار.", []
+        target = Path(os.path.expandvars(os.path.expanduser(path)))
+        if not target.is_absolute():
+            target = Path.home() / "Desktop" / target
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            return f"مقدرتش أكتب الملف: {exc}", []
+        return f"كتبت الملف: {target}", []
     if name == "remember":
         from config import add_fact
         return add_fact(str(args.get("text", ""))), []

@@ -33,6 +33,10 @@ MUTATING = {
     "send_telegram": "هيبعت رسالة تليجرام",
     "open_web": "هيفتح المتصفح",
     "youtube_open": "هيفتح فيديو على يوتيوب",
+    "spotify_play": "هيفتح سبوتيفاي ويشغّل",
+    "make_report": "هيكتب ملف PDF على الجهاز",
+    "make_csv": "هيكتب ملف CSV على الجهاز",
+    "write_file": "هيكتب ملف على الجهاز",
 }
 
 
@@ -403,6 +407,103 @@ def send_telegram(args, config) -> str:
         return f"مقدرتش أبعت على تليجرام: {exc}"
 
 
+# -------------------------------------------------------------------- email
+
+@tool("gmail_inbox", "gmail_inbox(count)", "آخر رسايل الإنبوكس (قراءة بس)")
+def gmail_inbox_tool(args, config) -> str:
+    import mail
+    try:
+        return mail.format_list(mail.inbox(config, int(args.get("count") or 8)), "آخر الميل:")
+    except mail.MailError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"مقدرتش أقرا الميل: {exc}"
+
+
+@tool("gmail_unseen", "gmail_unseen(count)", "الرسايل اللي لسه متقرتش (قراءة بس)")
+def gmail_unseen_tool(args, config) -> str:
+    import mail
+    try:
+        return mail.format_list(mail.unseen(config, int(args.get("count") or 8)),
+                                "الميل اللي متقراش:")
+    except mail.MailError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"مقدرتش أقرا الميل: {exc}"
+
+
+@tool("gmail_search", "gmail_search(query)", "يدور في الميل بالمرسل أو الموضوع")
+def gmail_search_tool(args, config) -> str:
+    import mail
+    query = str(args.get("query") or "").strip()
+    try:
+        return mail.format_list(mail.search(config, query, int(args.get("count") or 8)),
+                                f"نتايج الميل عن «{query}»:")
+    except mail.MailError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"مقدرتش أدور في الميل: {exc}"
+
+
+@tool("gmail_read", "gmail_read(id)", "يفتح رسالة ويقرا نصها")
+def gmail_read_tool(args, config) -> str:
+    import mail
+    ident = str(args.get("id") or "").strip()
+    if not ident:
+        return "محتاج رقم الرسالة اللي ظهر في القايمة."
+    try:
+        message = mail.read_message(config, ident)
+    except mail.MailError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"مقدرتش أقرا الرسالة: {exc}"
+    return (f"من: {message['from']}\nالتاريخ: {message['date']}\n"
+            f"الموضوع: {message['subject']}\n\n{message['body'][:2500]}")
+
+
+# ------------------------------------------------------------------ assistant
+
+@tool("device_status", "device_status()", "المعالج والرام والقرص والكارت")
+def device_status_tool(args, config) -> str:
+    import assistant
+    return assistant.device_status()
+
+
+@tool("read_table", "read_table(path)", "يقرا ملف Excel أو CSV ويلخص صفوفه")
+def read_table_tool(args, config) -> str:
+    import assistant
+    return assistant.read_table(str(args.get("path") or ""))
+
+
+@tool("search_in_files", "search_in_files(folder, text)", "يدور على كلمة جوه ملفات فولدر")
+def search_in_files_tool(args, config) -> str:
+    import assistant
+    return assistant.search_in_files(str(args.get("folder") or ""), str(args.get("text") or ""))
+
+
+@tool("make_report", "make_report(title, lines)", "يعمل تقرير PDF على الديسكتوب")
+def make_report_tool(args, config) -> str:
+    import assistant
+    lines = args.get("lines") or []
+    if isinstance(lines, str):
+        lines = lines.split("\n")
+    return assistant.make_report(str(args.get("title") or "تقرير"), lines,
+                                 str(args.get("path") or ""))
+
+
+@tool("make_csv", "make_csv(rows)", "يعمل ملف CSV/Excel من صفوف")
+def make_csv_tool(args, config) -> str:
+    import assistant
+    rows = args.get("rows") or []
+    return assistant.make_csv(rows, str(args.get("path") or ""))
+
+
+@tool("briefing", "briefing()", "ملخص الصباح: مواعيد النهارده ومهامه")
+def briefing_tool(args, config) -> str:
+    import assistant
+    return assistant.morning_briefing(config)
+
+
 # ---------------------------------------------------------------- browsing
 
 @tool("web_search", "web_search(query)", "يدور على النت ويرجّع أول النتايج باللينكات")
@@ -467,6 +568,12 @@ def youtube_open(args, config) -> str:
         for video in videos[1:4]:
             lines.append(f"• {video['title']} — {video['url']}")
     return chr(10).join(lines)
+
+
+@tool("spotify_play", "spotify_play(query)", "يشغّل أغنية أو قايمة على سبوتيفاي")
+def spotify_play_tool(args, config) -> str:
+    import assistant
+    return assistant.spotify_play(str(args.get("query") or ""))
 
 
 @tool("who_am_i", "who_am_i()", "يعرض التاريخ والوقت وحالة الجهاز")

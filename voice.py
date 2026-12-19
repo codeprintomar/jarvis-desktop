@@ -146,7 +146,8 @@ class Speaker:
     writing, so the first sentence is heard while the rest is being generated.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, config=None) -> None:
+        self.config = config
         self._lock = threading.Lock()
         self._queue: "list[str]" = []
         self._wake = threading.Event()
@@ -188,6 +189,10 @@ class Speaker:
                         break
                     text = self._queue.pop(0)
                 try:
+                    path = self._eleven_mp3(text)
+                    if path:
+                        self._play(path)
+                        continue
                     path = self._edge_mp3(text)
                     if path:
                         self._play(path)
@@ -195,6 +200,27 @@ class Speaker:
                         self._sapi(text)
                 except Exception as exc:
                     log(f"tts failed: {exc}")
+
+    def _eleven_mp3(self, text: str):
+        """ElevenLabs first when a key is set; None means 'use the free voice'."""
+        if self.config is None:
+            return None
+        try:
+            import speech
+            audio = speech.synthesize(text, self.config)
+        except Exception as exc:
+            log(f"elevenlabs path failed: {exc}")
+            return None
+        if not audio:
+            return None
+        try:
+            handle, path = tempfile.mkstemp(prefix="jarvis-eleven-", suffix=".mp3")
+            with os.fdopen(handle, "wb") as fh:
+                fh.write(audio)
+            self._temp_files.append(path)
+            return path
+        except OSError:
+            return None
 
     def _edge_mp3(self, text: str):
         try:
