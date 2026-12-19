@@ -16,7 +16,7 @@ import time
 
 import integrations
 from config import log
-from providers import BrainError, fallback_provider, make_provider
+from providers import BrainError, make_chain, make_provider
 
 SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال على لابتوب ويندوز بتاع صاحبه اسمه عمر.
 
@@ -45,6 +45,13 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 - remember(text)            يحفظ معلومة عن عمر للأبد
 - recall(query)             يدور في الحاجات المحفوظة
 
+أدوات النت:
+- web_search(query)         يدور على النت ويرجّع النتايج (عنوان + لينك + مقتطف)
+- read_page(url)            يفتح صفحة ويقرأ نصها
+- open_web(target)          يفتح المتصفح على لينك أو على بحث
+- youtube_search(query)     يدور على يوتيوب ويرجّع الفيديوهات
+- youtube_open(query)       يدور على يوتيوب ويفتح الفيديو الأول
+
 أدوات الربط (لو مظبوطة في الإعدادات):
 {integrations}
 
@@ -55,6 +62,10 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 - لو أداة رجّعت إنها مش مظبوطة، قولله يظبطها من الإعدادات بدل ما تلف وتدور.
 - أي حاجة خطيرة (حذف، فورمات، إعدادات نظام) النظام نفسه هيطلب تأكيد من عمر.
 - لو مش عارف، قول مش عارف بدل ما تخمّن.
+- «دور على X» أو «هاتلي معلومات عن X» = web_search، ولو محتاج تفاصيل استخدم read_page
+  على أهم لينك. «افتح يوتيوب على X» أو «هاتلي فيديو الدحيح عن X» = youtube_open،
+  والدحيح قناة يوتيوب فدوّر بـ«الدحيح X». رجّع اللينك اللي فتحته في ردك.
+- متكتبش في حسابات عمر ولا تشتري حاجة من النت.
 
 الوقت دلوقتي: {now}
 {memory}"""
@@ -200,7 +211,7 @@ class Brain:
     # -------------------------------------------------------------- helpers
     def _stream_round(self, system: str, turns: list, images: list, on_delta):
         """One model call. Emits text live unless the reply looks like a tool call."""
-        provider = self.provider(wants_images=bool(images))
+        chain = make_chain(self.config, wants_images=bool(images))
         buffer: list[str] = []
         state = {"emitted": 0, "action_like": False}
 
@@ -218,14 +229,20 @@ class Brain:
                 on_delta(chunk)
             state["emitted"] += len(chunk)
 
-        try:
-            result = provider.stream(system, turns, images, sink)
-        except BrainError as exc:
-            other = fallback_provider(self.config, bool(images))
-            if other is None:
-                raise
-            log(f"{provider.name} failed ({exc}); trying {other.name}")
-            result = other.stream(system, turns, images, sink)
+        result = None
+        last_error = None
+        for provider in chain:
+            try:
+                result = provider.stream(system, turns, images, sink)
+                break
+            except BrainError as exc:
+                last_error = exc
+                if state["emitted"]:
+                    raise                    # already talking; don't start over
+                log(f"{provider.name} failed ({exc}); trying the next one")
+                continue
+        if result is None:
+            raise last_error or BrainError("مفيش موديل رد.")
         text = result.get("text", "")
         # The reply turned out to be plain text after all: show it now.
         if on_delta and state["action_like"] and not parse_action(text):

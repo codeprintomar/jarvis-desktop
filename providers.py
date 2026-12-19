@@ -54,12 +54,13 @@ class GroqProvider:
     name = "Groq"
     sees_images = True
 
-    def __init__(self, key: str, text_model: str, vision_model: str,
-                 base: str = GROQ_BASE) -> None:
+    def __init__(self, key: str, text_model: str, vision_model: str = "",
+                 base: str = GROQ_BASE, label: str = "") -> None:
         self.key = key
         self.text_model = text_model
         self.vision_model = vision_model
         self.base = base.rstrip("/")
+        self.name = label or f"Groq ({text_model.split('/')[-1]})"
 
     def _messages(self, system: str, turns: list, images: list) -> list:
         messages = [{"role": "system", "content": system}]
@@ -76,13 +77,18 @@ class GroqProvider:
         return messages
 
     def stream(self, system: str, turns: list, images: list, on_delta=None) -> dict:
+        model = (self.vision_model or self.text_model) if images else self.text_model
         payload = {
-            "model": self.vision_model if images else self.text_model,
+            "model": model,
             "messages": self._messages(system, turns, images),
             "stream": True,
             "temperature": 0.35,
             "max_tokens": 700,
         }
+        # The gpt-oss models think out loud unless told to keep it short, and
+        # then the answer comes back empty when the token cap is hit.
+        if "gpt-oss" in model:
+            payload["reasoning_effort"] = "low"
         request = urllib.request.Request(
             self.base + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -129,7 +135,7 @@ class GroqProvider:
             raise BrainError(_friendly(str(exc)))
         total = time.time()
         return {"text": "".join(pieces),
-                "model": payload["model"],
+                "model": model,
                 "ttft_ms": int(((first or total) - started) * 1000),
                 "total_ms": int((total - started) * 1000)}
 
@@ -213,35 +219,54 @@ class GeminiProvider:
 
 # ------------------------------------------------------------------ picking
 
-def make_provider(config, wants_images: bool = False):
-    """Fast text goes to Groq, anything with a picture goes to Gemini."""
+def make_chain(config, wants_images: bool = False) -> list:
+    """Providers in the order to try them.
+
+    Text: Groq's smart model, then Groq's spare model (its own daily quota), then
+    Gemini. Pictures and the screen: Gemini, because Groq has no vision model on
+    the free tier any more.
+    """
     gemini_key = (config.get("gemini_key") or "").strip()
     groq_key = (config.get("groq_key") or "").strip()
     choice = config.get("provider", "auto")
+    chain = []
 
     def gemini():
         return GeminiProvider(gemini_key, config.get("gemini_model"))
 
-    def groq():
-        return GroqProvider(groq_key, config.get("groq_text_model"),
-                            config.get("groq_vision_model"))
+    def groq_main():
+        return GroqProvider(groq_key, config.get("groq_text_model"), "",
+                            label="Groq")
 
-    if choice == "gemini" and gemini_key:
-        return gemini()
-    if choice == "groq" and groq_key:
-        return groq()
+    def groq_spare():
+        return GroqProvider(groq_key, config.get("groq_fast_model") or "qwen/qwen3.8-27b",
+                            "", label="Groq (احتياطي)")
+
     if wants_images:
-        if gemini_key:
-            return gemini()
-        if groq_key:
-            return groq()
+        if not gemini_key:
+            raise BrainError("الصور والشاشة محتاجة مفتاح Gemini. حطه في الإعدادات "
+                             "(مجاني، من aistudio.google.com).")
+        return [gemini()]
+    if choice == "gemini" and gemini_key:
+        chain.append(gemini())
+    elif choice == "groq" and groq_key:
+        chain.append(groq_main())
+        chain.append(groq_spare())
     else:
         if groq_key:
-            return groq()
+            chain.append(groq_main())
+            if (config.get("groq_fast_model") or "").strip():
+                chain.append(groq_spare())
         if gemini_key:
-            return gemini()
-    raise BrainError("مفيش مفتاح API متسجل. افتح الإعدادات وحط مفتاح Groq (الأسرع) "
-                     "أو Gemini، وأنا أشتغل على طول.")
+            chain.append(gemini())
+    if not chain:
+        raise BrainError("مفيش مفتاح API متسجل. افتح الإعدادات وحط مفتاح Groq (الأسرع) "
+                         "أو Gemini، وأنا أشتغل على طول.")
+    return chain
+
+
+def make_provider(config, wants_images: bool = False):
+    return make_chain(config, wants_images)[0]
 
 
 def fallback_provider(config, wants_images: bool):

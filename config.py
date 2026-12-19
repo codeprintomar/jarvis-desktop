@@ -13,15 +13,16 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 DEFAULTS = {
     "gemini_key": "",
     "groq_key": "",
     "provider": "auto",                       # auto | gemini | groq
     "gemini_model": "gemini-3.5-flash-lite",
-    "groq_text_model": "llama-3.3-70b-versatile",
-    "groq_vision_model": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "groq_text_model": "openai/gpt-oss-120b",
+    "groq_fast_model": "qwen/qwen3.8-27b",
+    "groq_vision_model": "",
     "stt_model": "whisper-large-v3-turbo",
     "todoery_key": "",
     "todoery_base": "",

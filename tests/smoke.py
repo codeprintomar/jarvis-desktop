@@ -232,6 +232,69 @@ def test_integrations() -> None:
     check("formats todoery tasks", "مذاكرة رياضة" in text and "خلصت" not in text, text[:120])
 
 
+def test_browsing() -> None:
+    import browsing
+    page = "<html><body><p>Hello <b>world</b></p><script>bad()</script></body></html>"
+    text = browsing.strip_html(page)
+    check("strips a web page to text", text.strip() == "Hello world", repr(text))
+
+    ddg = ('<a rel="nofollow" class="result__a" '
+           'href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=1">'
+           'Example <b>A</b></a>'
+           '<a class="result__snippet" href="#">A snippet about example</a>')
+    browsing._fetch = lambda url, accept="text/html": ddg
+    results = browsing.web_search("example", 3)
+    check("parses search results", results and results[0]["url"] == "https://example.com/a",
+          str(results)[:160])
+    check("keeps the snippet", results and "snippet" in results[0].get("snippet", "").lower()
+          or bool(results and results[0]["snippet"]), str(results)[:160])
+
+    bing = ('<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=1&amp;'
+            'u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9i&amp;ntb=1">Example B</a></h2>'
+            '<p>A snippet about B</p></li>')
+    browsing._fetch = lambda url, accept="text/html": bing
+    bing_results = browsing.web_search("example b", 3)
+    check("decodes the real link out of a redirect",
+          bing_results and bing_results[0]["url"] == "https://example.com/b",
+          str(bing_results)[:160])
+
+    yt = ('<script>var ytInitialData = {"contents":{"a":{"b":[{"videoRenderer":{'
+          '"videoId":"abc123","title":{"runs":[{"text":"الدحيح - الضحك"}]},'
+          '"ownerText":{"runs":[{"text":"ElDa7ee7"}]},"lengthText":{"simpleText":"12:34"}}'
+          '}]}}};</script>')
+    browsing._fetch = lambda url, accept="text/html": yt
+    videos = browsing.youtube_search("الدحيح الضحك", 3)
+    check("finds a real youtube video",
+          videos and videos[0]["url"] == "https://www.youtube.com/watch?v=abc123",
+          str(videos)[:160])
+    check("keeps the video title", videos and "الدحيح" in videos[0]["title"])
+
+
+def test_model_chain() -> None:
+    import config
+    import providers
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    cfg = config.Config()
+    cfg.set("gemini_key", "AIza-test")
+    cfg.set("groq_key", "gsk-test")
+    text_chain = providers.make_chain(cfg, wants_images=False)
+    check("fast text goes to groq first", isinstance(text_chain[0], providers.GroqProvider),
+          type(text_chain[0]).__name__)
+    check("gemini is in the chain as a fallback",
+          any(isinstance(p, providers.GeminiProvider) for p in text_chain))
+    image_chain = providers.make_chain(cfg, wants_images=True)
+    check("pictures go to gemini", isinstance(image_chain[0], providers.GeminiProvider))
+    empty = config.Config()
+    empty.set("gemini_key", "")
+    empty.set("groq_key", "")
+    try:
+        providers.make_chain(empty, wants_images=False)
+        check("no keys is reported clearly", False)
+    except providers.BrainError as exc:
+        check("no keys is reported clearly", "مفتاح" in str(exc), str(exc)[:60])
+
+
 def test_ui() -> None:
     from PyQt5.QtWidgets import QApplication
     import ui
@@ -262,6 +325,7 @@ def main() -> int:
     for label, fn in [("config", test_config), ("safety", test_safety),
                       ("protocol", test_protocol), ("tools", test_tools),
                       ("streaming", test_streaming), ("integrations", test_integrations),
+                      ("browsing", test_browsing), ("models", test_model_chain),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)

@@ -37,7 +37,7 @@ def catalogue() -> str:
     lines = []
     for name, entry in REGISTRY.items():
         lines.append(f"- {entry['signature']:<26} {entry['description']}")
-    return "\n".join(lines)
+    return chr(10).join(lines)
 
 
 def run(name: str, args: dict, config):
@@ -115,7 +115,7 @@ def _format_tasks(state: dict, tasks: list, heading: str) -> str:
         lines.append(f"• {title}{suffix}")
     if len(tasks) > 25:
         lines.append(f"…وفي {len(tasks) - 25} كمان")
-    return "\n".join(lines)
+    return chr(10).join(lines)
 
 
 def _open_tasks(state: dict) -> list:
@@ -264,7 +264,7 @@ def _format_events(events: list, heading: str) -> str:
         if event.get("repeat"):
             bits.append("متكرر")
         lines.append(f"• {title} — " + " • ".join(bits))
-    return "\n".join(lines)
+    return chr(10).join(lines)
 
 
 @tool("calendar_today", "calendar_today()", "مواعيد النهارده من جوجل كالندر")
@@ -302,6 +302,72 @@ def send_telegram(args, config) -> str:
         return "بعتّها على تليجرام."
     except Exception as exc:
         return f"مقدرتش أبعت على تليجرام: {exc}"
+
+
+# ---------------------------------------------------------------- browsing
+
+@tool("web_search", "web_search(query)", "يدور على النت ويرجّع أول النتايج باللينكات")
+def web_search(args, config) -> str:
+    import browsing
+    return browsing.search_text(str(args.get("query") or ""), int(args.get("count") or 5))
+
+
+@tool("read_page", "read_page(url)", "يفتح صفحة ويب ويقرأ نصها")
+def read_page(args, config) -> str:
+    import browsing
+    url = str(args.get("url") or "").strip()
+    if not url.startswith("http"):
+        return "محتاج لينك كامل يبدأ بـ http."
+    try:
+        raw = browsing._fetch(url)
+    except Exception as exc:
+        return f"مقدرتش أفتح الصفحة: {exc}"
+    text = browsing.strip_html(raw, int(args.get("limit") or 3000))
+    return text or "(الصفحة مفيهاش نص مقروء)"
+
+
+@tool("open_web", "open_web(target)", "يفتح المتصفح على لينك أو على نتيجة بحث")
+def open_web(args, config) -> str:
+    import browsing
+    import tools as toolmod
+    target = str(args.get("target") or args.get("url") or args.get("query") or "").strip()
+    if not target:
+        return "مفيش حاجة أفتحها."
+    if target.startswith("http"):
+        return toolmod.open_url(target)
+    results = browsing.web_search(target, 5)
+    toolmod.open_url("https://duckduckgo.com/?q=" + urllib.parse.quote(target))
+    if not results:
+        return f"فتحت المتصفح على بحث «{target}» بس مفيش نتايج أقراها."
+    return "فتحت المتصفح على البحث، ودي النتايج:\n" + browsing.search_text(target, 5)
+
+
+@tool("youtube_search", "youtube_search(query)", "يدور على يوتيوب ويرجّع الفيديوهات باللينكات")
+def youtube_search_tool(args, config) -> str:
+    import browsing
+    return browsing.youtube_text(str(args.get("query") or ""), int(args.get("count") or 5))
+
+
+@tool("youtube_open", "youtube_open(query)", "يدور على يوتيوب ويفتح الفيديو الأول")
+def youtube_open(args, config) -> str:
+    import browsing
+    import tools as toolmod
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return "مفيش كلمة أدور بيها على يوتيوب."
+    videos = browsing.youtube_search(query, 5)
+    if not videos:
+        toolmod.open_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote(query))
+        return f"مفيش فيديو اتلقى عن «{query}»، ففتحت صفحة البحث على يوتيوب."
+    top = videos[0]
+    toolmod.open_url(top["url"])
+    lines = [f"فتحت: {top['title']} — {top.get('channel') or ''}".strip(),
+             top["url"]]
+    if len(videos) > 1:
+        lines.append("وفيه كمان:")
+        for video in videos[1:4]:
+            lines.append(f"• {video['title']} — {video['url']}")
+    return chr(10).join(lines)
 
 
 @tool("who_am_i", "who_am_i()", "يعرض التاريخ والوقت وحالة الجهاز")
