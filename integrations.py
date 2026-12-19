@@ -383,7 +383,7 @@ def calendar_week(args, config) -> str:
 # ------------------------------------------------------------------ telegram
 
 def telegram_send_text(token: str, chat_id: str, text: str) -> str:
-    data = urllib.parse.urlencode({"chat_id": chat_id, "text": text[:3900]}).encode()
+    data = urllib.parse.urlencode({"chat_id": chat_id, "text": text[:3900]}).encode("utf-8")
     request = urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage", data=data, method="POST",
         headers={"Content-Type": "application/x-www-form-urlencoded"})

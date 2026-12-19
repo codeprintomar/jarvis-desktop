@@ -85,7 +85,7 @@ def _summarise(client, ids: list, limit: int) -> list:
             continue
         message = email.message_from_bytes(data[0][1])
         out.append({
-            "id": ident.decode() if isinstance(ident, bytes) else str(ident),
+            "id": ident.decode("ascii", "replace") if isinstance(ident, bytes) else str(ident),
             "subject": _decode(message.get("Subject")) or "(بدون عنوان)",
             "from": _decode(message.get("From")),
             "date": _decode(message.get("Date")),
@@ -145,7 +145,7 @@ def search(config, query: str, limit: int = 8) -> list:
 def read_message(config, ident: str, limit: int = 3000) -> dict:
     client = _connect(config)
     try:
-        status, data = client.fetch(str(ident).encode(), "(RFC822)")
+        status, data = client.fetch(str(ident).encode("ascii", "replace"), "(RFC822)")
         if status != "OK" or not data or not isinstance(data[0], tuple):
             raise MailError("مش لاقي الرسالة دي.")
         message = email.message_from_bytes(data[0][1])

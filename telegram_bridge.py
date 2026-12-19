@@ -23,7 +23,7 @@ def _call(token: str, method: str, params: dict | None = None, timeout: int = TI
     url = API.format(token=token, method=method)
     data = None
     if params:
-        data = urllib.parse.urlencode(params).encode()
+        data = urllib.parse.urlencode(params).encode("utf-8")
     request = urllib.request.Request(url, data=data, method="POST" if data else "GET",
                                      headers={"User-Agent": "jarvis-desktop/1.2"})
     with urllib.request.urlopen(request, timeout=timeout) as response:

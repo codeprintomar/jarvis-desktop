@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -197,11 +197,30 @@ def log(message: str) -> None:
 
 
 def utf8_stdio() -> None:
-    """Make the console UTF-8 (or silent) before anything can print Arabic.
+    """Make text UTF-8 everywhere before anything can touch Arabic.
 
-    A frozen windowed program has no stdout at all, and a console one is on the
-    Windows code page. Either way, text must never hit the locale codec.
+    Two things bite on a Windows machine set to an Arabic code page: the console
+    streams, and every library that calls open()/str.encode() without naming an
+    encoding, which falls back to the *locale* codec (cp1256). Both are fixed
+    here, at startup, for our code and for every library that comes after.
     """
+    import locale
+    try:
+        locale.getpreferredencoding = lambda *args, **kwargs: "utf-8"
+    except Exception:
+        pass
+    try:
+        locale.getencoding = lambda *args, **kwargs: "utf-8"
+    except Exception:
+        pass
+    try:
+        import io
+        io.text_encoding = lambda encoding=None, stacklevel=2: encoding or "utf-8"
+    except Exception:
+        pass
+
+    # A frozen windowed program has no stdout at all, and a console one is on
+    # the Windows code page. Either way, text must never hit the locale codec.
     class _Silent:
         encoding = "utf-8"
         errors = "replace"

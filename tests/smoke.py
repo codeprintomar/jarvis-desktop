@@ -387,6 +387,63 @@ def test_settings_utf8() -> None:
     check("a failed save is reported, not raised", result is False, str(result))
 
 
+def test_full_path_arabic() -> None:
+    """One message with an Arabic comma, through the whole request path."""
+    import locale
+    import brain
+    import config
+
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    config.utf8_stdio()
+
+    check("locale encoding is utf-8 at startup",
+          locale.getpreferredencoding(False).lower().replace("-", "") == "utf8",
+          locale.getpreferredencoding(False))
+
+    comma = chr(0x60C)
+    word = "".join(chr(c) for c in (0x639, 0x645, 0x631))
+    phrase = word + comma + " " + word
+    plain = temp / "no_encoding_named.txt"
+    with open(plain, "w") as handle:          # deliberately no encoding=
+        handle.write(phrase)
+    check("a library that forgets the encoding still writes utf-8",
+          plain.read_bytes() == phrase.encode("utf-8"), str(plain.read_bytes()[:20]))
+
+    class FakeProvider:
+        name = "Fake"
+        sees_images = True
+
+        def stream(self, system, turns, images, on_delta=None):
+            text = phrase + " " + phrase
+            if on_delta:
+                on_delta(text)
+            return {"text": text, "model": "fake", "ttft_ms": 3, "total_ms": 6}
+
+    original = brain.make_chain
+    brain.make_chain = lambda cfg, wants_images=False: [FakeProvider()]
+    try:
+        cfg = config.Config()
+        cfg.set("groq_key", "test-key")
+        engine = brain.Brain(cfg)
+        deltas = []
+        result = engine.ask(phrase, on_delta=deltas.append)
+        check("the whole request path handles an arabic comma",
+              phrase in result["text"], result["text"][:40])
+        check("the streaming callback received it", bool(deltas), str(deltas)[:40])
+        check("history kept it", any(phrase in (turn.get("text") or "")
+                                     for turn in engine.history))
+    finally:
+        brain.make_chain = original
+
+    config.add_fact(phrase)
+    facts = [item.get("text") for item in config.load_memory().get("facts", [])]
+    check("memory keeps the arabic comma", any(phrase == text for text in facts))
+    config.log(phrase)
+    logged = (temp / "jarvis.log").read_text(encoding="utf-8")
+    check("the log keeps the arabic comma", phrase in logged, logged[:40])
+
+
 def test_security() -> None:
     """Nothing remote and nothing read off a page may touch the machine."""
     import config
@@ -543,6 +600,7 @@ def main() -> int:
                       ("streaming", test_streaming), ("integrations", test_integrations),
                       ("browsing", test_browsing), ("models", test_model_chain),
                       ("security", test_security), ("utf-8", test_settings_utf8),
+                      ("full path", test_full_path_arabic),
                       ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
