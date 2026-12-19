@@ -387,6 +387,18 @@ def test_settings_utf8() -> None:
     check("a failed save is reported, not raised", result is False, str(result))
 
 
+def test_no_non_ascii_strftime_format() -> None:
+    import glob
+    import re
+    bad = []
+    for name in glob.glob("*.py"):
+        for number, line in enumerate(open(name, encoding="utf-8"), 1):
+            for literal in re.findall(r'strftime\(\s*"([^"]*)"', line):
+                if any(ord(ch) > 127 for ch in literal):
+                    bad.append("%s:%d %r" % (name, number, literal))
+    check("no strftime format holds a non-ascii character", not bad, "; ".join(bad)[:120])
+
+
 def test_full_path_arabic() -> None:
     """One message with an Arabic comma, through the whole request path."""
     import locale
@@ -446,6 +458,13 @@ def test_full_path_arabic() -> None:
         check("a real http request carries the arabic text as utf-8", False, str(exc)[:80])
     finally:
         server.shutdown()
+
+    from brain import _now_text
+    try:
+        now_text = _now_text()
+        check("the clock text carries an arabic comma", "\u060c" in now_text, now_text[:40])
+    except Exception as exc:
+        check("the clock text carries an arabic comma", False, str(exc)[:80])
 
     class FakeProvider:
         name = "Fake"
@@ -638,6 +657,7 @@ def main() -> int:
                       ("browsing", test_browsing), ("models", test_model_chain),
                       ("security", test_security), ("utf-8", test_settings_utf8),
                       ("full path", test_full_path_arabic),
+                      ("strftime formats", test_no_non_ascii_strftime_format),
                       ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")

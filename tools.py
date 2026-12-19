@@ -393,7 +393,8 @@ def system_info() -> str:
     lines = [f"الجهاز: {platform.node()} — {platform.system()} {platform.release()}"]
     try:
         import datetime
-        lines.append("الوقت: " + datetime.datetime.now().strftime("%A %d %B %Y — %I:%M %p"))
+        stamp = datetime.datetime.now().strftime("%A %d %B %Y|%I:%M %p")
+        lines.append("الوقت: " + stamp.replace("|", " \u2014 "))
     except Exception:
         pass
     if IS_WIN:

@@ -91,7 +91,10 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 
 def _now_text() -> str:
     import datetime
-    return datetime.datetime.now().strftime("%A %d %B %Y، %I:%M %p")
+    # Never put non-ASCII inside a strftime format: on Windows strftime encodes the
+    # format with the locale codec and dies on characters like the Arabic comma.
+    stamp = datetime.datetime.now().strftime("%A %d %B %Y|%I:%M %p")
+    return stamp.replace("|", "\u060c ")
 
 
 def build_system_prompt(facts: list[str]) -> str:
