@@ -48,6 +48,13 @@ QMainWindow, QDialog {{
 #Chat > QWidget > QWidget {{
     background: transparent;
 }}
+QScrollArea {{
+    background: transparent;
+    border: none;
+}}
+QScrollArea > QWidget > QWidget {{
+    background: transparent;
+}}
 QScrollBar:vertical {{
     background: transparent;
     width: 8px;

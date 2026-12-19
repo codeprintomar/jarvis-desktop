@@ -210,7 +210,8 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(480)
         self.setStyleSheet(theme.QSS)
         self.setLayoutDirection(Qt.RightToLeft)
-        layout = QVBoxLayout(self)
+        self.resize(500, 640)
+        layout = QVBoxLayout()
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(10)
 
@@ -257,6 +258,27 @@ class SettingsDialog(QDialog):
         self.provider.setCurrentIndex(max(0, index))
         layout.addWidget(self.provider)
 
+        layout.addWidget(self._section("الموديلات (لو جوجل غيّرت الأسماء)"))
+        gemini_model_label = QLabel("موديل Gemini")
+        gemini_model_label.setObjectName("Hint")
+        layout.addWidget(gemini_model_label)
+        self.gemini_model = QLineEdit(cfg.get("gemini_model"))
+        self.gemini_model.setLayoutDirection(Qt.LeftToRight)
+        self.gemini_model.setPlaceholderText("gemini-3.5-flash-lite")
+        layout.addWidget(self.gemini_model)
+        groq_model_label = QLabel("موديل Groq")
+        groq_model_label.setObjectName("Hint")
+        layout.addWidget(groq_model_label)
+        self.groq_model = QLineEdit(cfg.get("groq_text_model"))
+        self.groq_model.setLayoutDirection(Qt.LeftToRight)
+        self.groq_model.setPlaceholderText("llama-3.3-70b-versatile")
+        layout.addWidget(self.groq_model)
+        model_hint = QLabel("الافتراضي gemini-3.5-flash-lite: مجاني 500 طلب في اليوم، وسريع. "
+                            "الموديلات الأكبر بطيئة في الرد الصوتي.")
+        model_hint.setWordWrap(True)
+        model_hint.setObjectName("Hint")
+        layout.addWidget(model_hint)
+
         layout.addWidget(self._section("السلوك"))
         self.voice_reply = QCheckBox("يرد عليّ بالصوت")
         self.voice_reply.setChecked(bool(cfg.get("voice_reply")))
@@ -292,7 +314,23 @@ class SettingsDialog(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(cancel)
         buttons.addWidget(save)
-        layout.addLayout(buttons)
+
+        form = QWidget()
+        form.setLayout(layout)
+        form.setStyleSheet("background: transparent;")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(form)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 12)
+        outer.setSpacing(8)
+        outer.addWidget(scroll, 1)
+        button_row = QWidget()
+        button_row.setLayout(buttons)
+        outer.addWidget(button_row)
 
         self._apply_fields()
 
@@ -302,6 +340,9 @@ class SettingsDialog(QDialog):
         return label
 
     def _apply_fields(self) -> None:
+        if getattr(self, "gemini_model", None) is not None:
+            self.cfg.set("gemini_model", self.gemini_model.text().strip() or "gemini-3.5-flash-lite")
+            self.cfg.set("groq_text_model", self.groq_model.text().strip() or "llama-3.3-70b-versatile")
         self.cfg.set("gemini_key", self.gemini.text().strip())
         self.cfg.set("groq_key", self.groq.text().strip())
         self.cfg.set("provider", self.provider.currentData())

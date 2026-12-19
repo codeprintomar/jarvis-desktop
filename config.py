@@ -19,7 +19,7 @@ DEFAULTS = {
     "gemini_key": "",
     "groq_key": "",
     "provider": "auto",                       # auto | gemini | groq
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash-lite",
     "groq_text_model": "llama-3.3-70b-versatile",
     "groq_vision_model": "meta-llama/llama-4-scout-17b-16e-instruct",
     "stt_model": "whisper-large-v3-turbo",

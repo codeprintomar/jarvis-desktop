@@ -131,6 +131,10 @@ def _post_json(url: str, payload: dict, headers: dict, timeout: int = 60,
 
 def _friendly_error(detail: str) -> str:
     low = detail.lower()
+    if "no longer available" in low or ("404" in low and "model" in low) or "not found" in low:
+        return ("الموديل اللي في الإعدادات مش متاح لحسابك دلوقتي.\n"
+                "افتح الإعدادات وغيّر «موديل Gemini» إلى: gemini-3.5-flash-lite\n"
+                f"({detail[:220]})")
     if "api key not valid" in low or "api_key_invalid" in low or "401" in low:
         return ("المفتاح مش مقبول. افتح الإعدادات وحط مفتاح Gemini أو Groq صحيح.\n"
                 f"({detail})")
