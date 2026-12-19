@@ -101,6 +101,13 @@ jobs:
           git commit -m "ci: screenshots from the Windows build [skip ci]" || echo "nothing new"
           git push || echo "nothing to push"
 
+      - name: Remove the self-test leftovers before packaging
+        shell: pwsh
+        run: |
+          Remove-Item dist\Jarvis\jarvis_config.json -ErrorAction SilentlyContinue
+          Remove-Item dist\Jarvis\jarvis.log -ErrorAction SilentlyContinue
+          Get-ChildItem dist\Jarvis | Where-Object { $_.Name -like "jarvis_*" } | Select-Object Name
+
       - name: Install Inno Setup
         shell: pwsh
         run: |
