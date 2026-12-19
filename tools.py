@@ -559,10 +559,54 @@ def autostart_enabled() -> bool:
 
 # ---------------------------------------------------------------- dispatcher
 
-def run_action(name: str, args: dict, confirm_cb=None):
+# Anything here changes the machine, so it always needs the owner's yes - no
+# matter whether the request came from him or from a page the model read.
+MUTATING = {
+    "open_app": "هيفتح برنامج على الجهاز",
+    "open_url": "هيفتح لينك في المتصفح",
+    "run_command": "هينفّذ أمر في التيرمنال",
+    "media": "هيتحكم في الصوت أو الوسائط",
+    "lock_pc": "هيقفل الجهاز",
+    "clipboard_set": "هيكتب نص على الكليبورد",
+    "set_autostart": "هيغيّر التشغيل التلقائي",
+}
+
+# Never available to a remote (Telegram) request.
+REMOTE_BLOCKED = {"look_screen", "run_command", "open_app", "open_url", "media",
+                  "lock_pc", "clipboard_set", "set_autostart"}
+
+
+def describe_target(name: str, args: dict) -> str:
+    args = args or {}
+    if name == "open_app":
+        return str(args.get("name", ""))
+    if name == "open_url":
+        return str(args.get("url", ""))
+    if name == "run_command":
+        return str(args.get("command", ""))
+    if name == "clipboard_set":
+        return str(args.get("text", ""))[:300]
+    if name == "media":
+        return str(args.get("action", ""))
+    return ""
+
+
+def run_action(name: str, args: dict, confirm_cb=None, origin: str = "local",
+               allow_mutations: bool = True):
     """Run one tool call from the model. Returns (text, images)."""
     args = args or {}
     name = (name or "").strip()
+
+    if origin != "local" and name in REMOTE_BLOCKED:
+        return "الأمر ده مش مسموح من تليجرام. نفّذه من اللابتوب.", []
+    if name in MUTATING:
+        if not allow_mutations:
+            return "التنفيذ مقفول دلوقتي.", []
+        if confirm_cb is not None:
+            if not confirm_cb(MUTATING[name], describe_target(name, args)):
+                return "المستخدم رفض التنفيذ، فمش هنفّذه.", []
+        elif origin != "local":
+            return "محتاج تأكيد من صاحب الجهاز، ومفيش حد موجود يأكده.", []
 
     if name == "open_app":
         return open_app(str(args.get("name", ""))), []
@@ -575,12 +619,6 @@ def run_action(name: str, args: dict, confirm_cb=None):
             return f"مقدرتش آخد سكرين شوت: {exc}", []
     if name == "run_command":
         command = str(args.get("command", "")).strip()
-        dangerous, reason = safety.check(command)
-        if dangerous and confirm_cb is not None:
-            if not confirm_cb(reason, command):
-                return "المستخدم رفض تنفيذ الأمر، فمش هنفّذه.", []
-        elif dangerous:
-            return "الأمر ده خطير ومحتاج تأكيد، ومفيش نافذة تأكيد متاحة.", []
         return run_command(command, str(args.get("cwd", "")),
                            int(args.get("timeout", 90) or 90)), []
     if name == "read_file":

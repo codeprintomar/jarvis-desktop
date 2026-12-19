@@ -24,6 +24,17 @@ TIMEOUT = 20
 
 REGISTRY: dict[str, dict] = {}
 
+# Tools that change something outside this laptop. They always ask the owner
+# first, and a Telegram request can never run them.
+MUTATING = {
+    "todoery_add": "هيضيف مهمة في تودوري",
+    "todoery_complete": "هيعلّم مهمة في تودوري إنها خلصت",
+    "todoery_delete": "هيمسح مهمة من تودوري",
+    "send_telegram": "هيبعت رسالة تليجرام",
+    "open_web": "هيفتح المتصفح",
+    "youtube_open": "هيفتح فيديو على يوتيوب",
+}
+
 
 def tool(name: str, signature: str, description: str):
     def register(function):
@@ -40,10 +51,23 @@ def catalogue() -> str:
     return chr(10).join(lines)
 
 
-def run(name: str, args: dict, config):
+def describe(name: str, args: dict) -> str:
+    args = args or {}
+    for key in ("title", "query", "target", "url", "text", "name"):
+        if args.get(key):
+            return str(args[key])[:300]
+    return ""
+
+
+def run(name: str, args: dict, config, origin: str = "local", confirm_cb=None):
     entry = REGISTRY.get(name)
     if entry is None:
         return None
+    if name in MUTATING:
+        if origin != "local":
+            return "الأمر ده مش مسموح من تليجرام. نفّذه من اللابتوب."
+        if confirm_cb is not None and not confirm_cb(MUTATING[name], describe(name, args)):
+            return "المستخدم رفض التنفيذ، فمش هنفّذه."
     return entry["fn"](args or {}, config)
 
 
@@ -56,19 +80,45 @@ def _get_json(url: str, headers: dict) -> dict:
 
 # ------------------------------------------------------------------- todoery
 
-def _todoery_state(config) -> dict:
+UA = "JarvisDesktop/1.4 (Windows)"
+
+
+def _todoery_request(config, method: str, path: str, payload: dict | None = None):
     key = (config.get("todoery_key") or "").strip()
     if not key:
-        raise ValueError("مفيش مفتاح ربط لتودوري. افتح الإعدادات والصق «مفتاح تودوري».")
+        raise ValueError("مفيش مفتاح ربط لتودوري. افتح الإعدادات والصاق «مفتاح تودوري».")
     base = (config.get("todoery_base") or TODOERY_BASE).strip().rstrip("/")
+    headers = {"Authorization": "Bearer " + key, "Accept": "application/json",
+               "User-Agent": UA}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
-        return _get_json(base + "/api/todo/state", {"Authorization": "Bearer " + key})
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            body = response.read().decode("utf-8", "replace")
+        return json.loads(body) if body.strip() else {}
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            raise ValueError("مفتاح تودوري مرفوض. اتأكد إنه صح من الإعدادات.")
-        raise ValueError(f"سيرفر تودوري رد بخطأ {exc.code}.")
+            raise ValueError("تودوري رفض المفتاح أو الطلب (Cloudflare). اتأكد من المفتاح "
+                             "في الإعدادات.")
+        if exc.code == 404:
+            raise ValueError("المهمة مش موجودة على تودوري.")
+        raise ValueError(f"تودوري رد بخطأ {exc.code}.")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ValueError(f"مش قادر أوصل لتودوري: {exc}")
+
+
+def _todoery_tasks(config) -> list:
+    data = _todoery_request(config, "GET", "/api/todo/tasks?date=all")
+    if isinstance(data, dict):
+        tasks = data.get("tasks")
+        if isinstance(tasks, list):
+            return tasks
+    if isinstance(data, list):
+        return data
+    return []
 
 
 def _due_date(task: dict):
@@ -82,26 +132,17 @@ def _due_date(task: dict):
         return None
 
 
-def _category_names(state: dict) -> dict:
-    names = {}
-    for item in state.get("cats") or []:
-        if isinstance(item, dict) and item.get("id"):
-            names[item["id"]] = item.get("name") or ""
-    return names
-
-
-def _format_tasks(state: dict, tasks: list, heading: str) -> str:
-    cats = _category_names(state)
+def _format_tasks(tasks: list, heading: str) -> str:
     if not tasks:
         return heading + "\nمفيش حاجة."
     lines = [heading]
     for task in tasks[:25]:
         title = task.get("title") or "(بدون عنوان)"
         bits = []
-        category = cats.get(task.get("cat")) if task.get("cat") else ""
-        if category:
+        category = task.get("cat")
+        if isinstance(category, str) and category and category != "study":
             bits.append(category)
-        if task.get("time"):
+        if task.get("time") not in (None, ""):
             bits.append(str(task["time"]))
         due = _due_date(task)
         today = datetime.date.today()
@@ -109,39 +150,36 @@ def _format_tasks(state: dict, tasks: list, heading: str) -> str:
             bits.append("متأخرة من " + due.strftime("%d/%m"))
         subs = task.get("subs") or []
         if isinstance(subs, list) and subs:
-            done = sum(1 for s in subs if isinstance(s, dict) and s.get("done"))
+            done = sum(1 for item in subs if isinstance(item, dict) and item.get("done"))
             bits.append(f"{done}/{len(subs)} فرعية")
         suffix = (" — " + " • ".join(bits)) if bits else ""
         lines.append(f"• {title}{suffix}")
     if len(tasks) > 25:
         lines.append(f"…وفي {len(tasks) - 25} كمان")
-    return chr(10).join(lines)
+    return "\n".join(lines)
 
 
-def _open_tasks(state: dict) -> list:
-    tasks = [t for t in (state.get("tasks") or [])
-             if isinstance(t, dict) and not t.get("done")]
-    tasks.sort(key=lambda t: (_due_date(t) or datetime.date.max, str(t.get("time") or "")))
-    return tasks
+def _open_tasks(tasks: list) -> list:
+    opened = [t for t in tasks if isinstance(t, dict) and not t.get("done")]
+    opened.sort(key=lambda t: (_due_date(t) or datetime.date.max, str(t.get("time") or "")))
+    return opened
 
 
 @tool("todoery_today", "todoery_today()", "مهام النهارده من تودوري (مع المتأخرة)")
 def todoery_today(args, config) -> str:
-    state = _todoery_state(config)
     today = datetime.date.today()
-    tasks = [t for t in _open_tasks(state)
-             if (_due_date(t) is None or _due_date(t) <= today)]
-    return _format_tasks(state, tasks, "مهام النهارده:")
+    tasks = [t for t in _open_tasks(_todoery_tasks(config))
+             if _due_date(t) is None or _due_date(t) <= today]
+    return _format_tasks(tasks, "مهام النهارده:")
 
 
 @tool("todoery_week", "todoery_week()", "مهام الأسبوع الجاي من تودوري")
 def todoery_week(args, config) -> str:
-    state = _todoery_state(config)
     today = datetime.date.today()
     limit = today + datetime.timedelta(days=7)
-    tasks = [t for t in _open_tasks(state)
+    tasks = [t for t in _open_tasks(_todoery_tasks(config))
              if _due_date(t) is not None and today < _due_date(t) <= limit]
-    return _format_tasks(state, tasks, "مهام الأسبوع:")
+    return _format_tasks(tasks, "مهام الأسبوع:")
 
 
 @tool("todoery_search", "todoery_search(query)", "يدور على مهمة بالاسم في تودوري")
@@ -149,18 +187,79 @@ def todoery_search(args, config) -> str:
     needle = str(args.get("query") or "").strip().lower()
     if not needle:
         return "مفيش كلمة أدور بيها."
-    state = _todoery_state(config)
-    hits = [t for t in (state.get("tasks") or [])
-            if isinstance(t, dict) and needle in str(t.get("title") or "").lower()]
-    return _format_tasks(state, hits[:15], f"نتايج «{needle}»:")
+    hits = [t for t in _todoery_tasks(config)
+            if needle in str(t.get("title") or "").lower()]
+    return _format_tasks(hits[:15], f"نتايج «{needle}»:")
 
 
 @tool("todoery_done", "todoery_done()", "آخر المهام اللي خلصت في تودوري")
 def todoery_done(args, config) -> str:
-    state = _todoery_state(config)
-    done = [t for t in (state.get("tasks") or []) if isinstance(t, dict) and t.get("done")]
+    done = [t for t in _todoery_tasks(config) if isinstance(t, dict) and t.get("done")]
     done.sort(key=lambda t: str(t.get("doneAt") or ""), reverse=True)
-    return _format_tasks(state, done[:10], "آخر اللي خلص:")
+    return _format_tasks(done[:10], "آخر اللي خلص:")
+
+
+@tool("todoery_add", "todoery_add(title, due, subs)", "يضيف مهمة جديدة في تودوري")
+def todoery_add(args, config) -> str:
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return "مفيش عنوان للمهمة."
+    payload = {"title": title}
+    due = str(args.get("due") or "").strip()
+    if due:
+        payload["due"] = due[:10]
+    else:
+        payload["due"] = datetime.date.today().isoformat()
+    category = str(args.get("cat") or "").strip()
+    payload["cat"] = category or "study"
+    subs = args.get("subs") or []
+    if isinstance(subs, list) and subs:
+        payload["subs"] = [{"title": str(item.get("title") if isinstance(item, dict) else item)}
+                           for item in subs]
+    data = _todoery_request(config, "POST", "/api/todo/tasks", payload)
+    task = data.get("task") if isinstance(data, dict) else None
+    if task:
+        count = len(task.get("subs") or [])
+        extra = f" و{count} خطوات فرعية" if count else ""
+        return (f"ضفت «{task.get('title')}» على تودوري بتاريخ {task.get('due') or payload['due']}"
+                f"{extra}.")
+    return "أضفت المهمة، بس السيرفر مرجّعش تفاصيلها."
+
+
+def _find_task(config, query: str) -> dict:
+    needle = (query or "").strip().lower()
+    tasks = [t for t in _todoery_tasks(config) if isinstance(t, dict)]
+    exact = [t for t in tasks if str(t.get("title") or "").strip().lower() == needle]
+    pool = exact or [t for t in tasks if needle and needle in str(t.get("title") or "").lower()]
+    pool = [t for t in pool if not t.get("done")] or pool
+    if not pool:
+        raise ValueError(f"مفيش مهمة اسمها «{query}» في تودوري.")
+    return pool[0]
+
+
+@tool("todoery_complete", "todoery_complete(title)", "يعلّم مهمة في تودوري إنها خلصت")
+def todoery_complete(args, config) -> str:
+    query = str(args.get("title") or args.get("query") or "").strip()
+    if not query:
+        return "مفيش اسم مهمة."
+    task = _find_task(config, query)
+    fresh = _todoery_request(config, "GET", "/api/todo/tasks/" + str(task.get("id")))
+    current = fresh.get("task") if isinstance(fresh, dict) else None
+    if not current:
+        current = task
+    _todoery_request(config, "PATCH", "/api/todo/tasks/" + str(current.get("id")),
+                     {"done": True})
+    return f"علّمت «{current.get('title')}» خلصت."
+
+
+@tool("todoery_delete", "todoery_delete(title)", "يمسح مهمة من تودوري")
+def todoery_delete(args, config) -> str:
+    query = str(args.get("title") or args.get("query") or "").strip()
+    if not query:
+        return "مفيش اسم مهمة."
+    task = _find_task(config, query)
+    _todoery_request(config, "DELETE", "/api/todo/tasks/" + str(task.get("id")))
+    return f"مسحت «{task.get('title')}» من تودوري."
 
 
 # ------------------------------------------------------------------ calendar

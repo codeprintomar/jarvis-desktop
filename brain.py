@@ -53,6 +53,9 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 - youtube_open(query)       يدور على يوتيوب ويفتح الفيديو الأول
 
 أدوات الربط (لو مظبوطة في الإعدادات):
+- todoery_add(title, due, subs)   يضيف مهمة في تودوري (due بصيغة YYYY-MM-DD)
+- todoery_complete(title)         يعلّم مهمة خلصت
+- todoery_delete(title)           يمسح مهمة
 {integrations}
 
 قواعد:
@@ -143,7 +146,7 @@ class Brain:
 
     # ----------------------------------------------------------------- ask
     def ask(self, text: str, images: list[bytes] | None = None,
-            screen_hint: bool = False, on_delta=None) -> dict:
+            screen_hint: bool = False, on_delta=None, origin: str = "local") -> dict:
         started = time.time()
         text = (text or "").strip()
         if not text and not images and not screen_hint:
@@ -151,6 +154,8 @@ class Brain:
 
         import tools as toolmod
 
+        if screen_hint and origin != "local":
+            screen_hint = False
         if screen_hint and not images:
             try:
                 images = [toolmod.screenshot_png()]
@@ -193,7 +198,7 @@ class Brain:
             name, args = action
             self.on_status(f"بيستخدم {name}…")
             log(f"tool {name} {args}")
-            result_text, result_images = self._run_tool(name, args, toolmod)
+            result_text, result_images = self._run_tool(name, args, toolmod, origin)
             log(f"tool result: {result_text[:200]}")
             turns.append({"role": "model", "text": reply})
             turns.append({"role": "user", "text": "نتيجة الأداة:\n" + result_text[:3000]})
@@ -249,15 +254,15 @@ class Brain:
             on_delta(text)
         return text, result
 
-    def _run_tool(self, name: str, args: dict, toolmod):
+    def _run_tool(self, name: str, args: dict, toolmod, origin: str = "local"):
         try:
-            result = integrations.run(name, args, self.config)
+            result = integrations.run(name, args, self.config, origin, self.confirm_cb)
             if result is not None:
                 return result, []
         except Exception as exc:
             return f"الأداة فشلت: {exc}", []
         try:
-            return toolmod.run_action(name, args, self.confirm_cb)
+            return toolmod.run_action(name, args, self.confirm_cb, origin)
         except Exception as exc:
             return f"الأداة فشلت: {exc}", []
 
@@ -274,6 +279,9 @@ class Brain:
         import tools as toolmod
         if not toolmod.resolve_app(target):
             return None
+        if self.confirm_cb is not None:
+            if not self.confirm_cb("هيفتح برنامج على الجهاز", target):
+                return "تمام، مش هفتحه."
         result = toolmod.open_app(target)
         if result.startswith("فتحت"):
             return result

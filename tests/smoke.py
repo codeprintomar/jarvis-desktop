@@ -211,6 +211,7 @@ def test_streaming() -> None:
 
 def test_integrations() -> None:
     import datetime
+    import config
     import integrations
     names = integrations.catalogue()
     for name in ("todoery_today", "calendar_week", "send_telegram"):
@@ -223,13 +224,54 @@ def test_integrations() -> None:
     events = integrations._parse_ics(ics, 1)
     check("reads an iCal event", len(events) == 1 and events[0]["title"] == "مكالمة ديسكورد",
           str(events)[:120])
-    state = {"tasks": [
-        {"id": "1", "title": "مذاكرة رياضة", "cat": "c1", "due": datetime.date.today().isoformat()},
+    tasks = [
+        {"id": "1", "title": "مذاكرة رياضة", "cat": "study", "due": datetime.date.today().isoformat()},
         {"id": "2", "title": "خلصت", "done": True},
         {"id": "3", "title": "شغل بكرة", "due": (datetime.date.today() + datetime.timedelta(days=1)).isoformat()},
-    ], "cats": [{"id": "c1", "name": "دراسة"}]}
-    text = integrations._format_tasks(state, integrations._open_tasks(state), "مهام النهارده:")
+    ]
+    text = integrations._format_tasks(integrations._open_tasks(tasks), "مهام النهارده:")
     check("formats todoery tasks", "مذاكرة رياضة" in text and "خلصت" not in text, text[:120])
+    for name in ("todoery_add", "todoery_complete", "todoery_delete"):
+        check(f"registry has {name}", name in names)
+
+    # The write path, against a fake server: POST, then GET-then-PATCH, then DELETE.
+    calls = []
+    store = {"tasks": [{"id": "t1", "title": "مهمة قديمة", "done": False}]}
+
+    def fake_request(config, method, path, payload=None):
+        calls.append((method, path, payload))
+        if method == "POST":
+            task = {"id": "t9", "title": payload["title"], "due": payload.get("due"),
+                    "subs": payload.get("subs") or []}
+            store["tasks"].append(task)
+            return {"ok": True, "task": task}
+        if method == "GET" and path.startswith("/api/todo/tasks/"):
+            ident = path.rsplit("/", 1)[-1]
+            return {"task": next((t for t in store["tasks"] if t["id"] == ident), None)}
+        if method == "PATCH":
+            ident = path.rsplit("/", 1)[-1]
+            for task in store["tasks"]:
+                if task["id"] == ident:
+                    task.update(payload)
+            return {"ok": True}
+        if method == "DELETE":
+            ident = path.rsplit("/", 1)[-1]
+            store["tasks"] = [t for t in store["tasks"] if t["id"] != ident]
+            return {"ok": True}
+        return {"tasks": store["tasks"]}
+
+    integrations._todoery_request = fake_request
+    cfg = config.Config()
+    cfg.set("todoery_key", "test-key")
+    added = integrations.todoery_add({"title": "مذاكرة فيزياء", "due": "2026-12-20",
+                                      "subs": [{"title": "فصل ١"}]}, cfg)
+    check("adds a todoery task", "مذاكرة فيزياء" in added and any(c[0] == "POST" for c in calls),
+          added[:80])
+    done = integrations.todoery_complete({"title": "مهمة قديمة"}, cfg)
+    patch = [c for c in calls if c[0] == "PATCH"]
+    check("completes a todoery task", patch and patch[0][2] == {"done": True}, done[:80])
+    integrations.todoery_delete({"title": "مذاكرة فيزياء"}, cfg)
+    check("deletes a todoery task", any(c[0] == "DELETE" for c in calls))
 
 
 def test_browsing() -> None:
@@ -295,6 +337,68 @@ def test_model_chain() -> None:
         check("no keys is reported clearly", "مفتاح" in str(exc), str(exc)[:60])
 
 
+def test_security() -> None:
+    """Nothing remote and nothing read off a page may touch the machine."""
+    import config
+    import integrations
+    import telegram_bridge
+    import tools
+
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    cfg = config.Config()
+
+    blocked, _images = tools.run_action("run_command", {"command": "echo hi"},
+                                       origin="telegram")
+    check("telegram cannot run a command", "مش مسموح" in blocked, blocked[:60])
+    blocked, _ = tools.run_action("open_app", {"name": "notepad"}, origin="telegram")
+    check("telegram cannot open a program", "مش مسموح" in blocked, blocked[:60])
+
+    seen = []
+
+    def refuse(reason, target):
+        seen.append((reason, target))
+        return False
+
+    refused, _ = tools.run_action("open_app", {"name": "notepad"}, confirm_cb=refuse)
+    check("local open still asks first", seen and "مش هفتح" not in refused, str(seen)[:80])
+    check("a refused action does not run", "رفض" in refused, refused[:60])
+
+    integrations._todoery_request = lambda *a, **k: {"ok": True, "task": {"title": "x"}}
+    remote = integrations.run("todoery_add", {"title": "x"}, cfg, origin="telegram")
+    check("telegram cannot add a task", "مش مسموح" in remote, str(remote)[:60])
+    local = integrations.run("todoery_add", {"title": "x"}, cfg, origin="local",
+                             confirm_cb=lambda reason, target: False)
+    check("adding a task asks first", "رفض" in str(local), str(local)[:60])
+
+    sent = []
+    telegram_bridge.send = lambda token, chat, text: sent.append((str(chat), text)) or True
+    bridge = telegram_bridge.TelegramBridge(cfg, lambda text: "رد", lambda chat, label: False)
+    bridge.token = "test"
+    bridge._handle("999", "مرحبا", "غريب")
+    check("an unknown chat is not paired", bridge.chat_id == "", bridge.chat_id)
+    check("an unknown chat is remembered as refused", "999" in bridge.blocked, str(bridge.blocked))
+    check("the stranger gets a refusal",
+          bool(sent) and ("مرفوض" in sent[-1][1] or "مقدرتش" in sent[-1][1]),
+          str(sent[-1:])[:90])
+
+    approved = telegram_bridge.TelegramBridge(cfg, lambda text: "رد", lambda chat, label: True)
+    approved.token = "test"
+    approved._handle("555", "أهلاً", "عمر")
+    check("an approved chat is paired", approved.chat_id == "555", approved.chat_id)
+    approved._handle("666", "أنا كمان", "حد تاني")
+    check("a second chat is refused", approved.chat_id == "555" and "666" in approved.blocked,
+          str(approved.blocked))
+
+    answered = []
+    bound = telegram_bridge.TelegramBridge(cfg, lambda text: answered.append(text) or "تمام",
+                                           lambda chat, label: True)
+    bound.token = "test"
+    bound.chat_id = "555"
+    bound._handle("666", "نفّذ أمر", "حد تاني")
+    check("a refused chat never reaches the brain", not answered, str(answered))
+
+
 def test_ui() -> None:
     from PyQt5.QtWidgets import QApplication
     import ui
@@ -326,6 +430,7 @@ def main() -> int:
                       ("protocol", test_protocol), ("tools", test_tools),
                       ("streaming", test_streaming), ("integrations", test_integrations),
                       ("browsing", test_browsing), ("models", test_model_chain),
+                      ("security", test_security),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)

@@ -40,15 +40,22 @@ def send(token: str, chat_id, text: str) -> bool:
 
 
 class TelegramBridge(threading.Thread):
-    """Polls for messages and hands each one to answer()."""
+    """Polls for messages and hands each one to answer().
 
-    def __init__(self, config, answer, on_bind=None) -> None:
+    A chat is never trusted because it spoke first: the first message from an
+    unknown chat only raises a question inside the Windows app, and the owner
+    has to say "this is me" there. Anything else stays refused and remembered.
+    """
+
+    def __init__(self, config, answer, ask_owner) -> None:
         super().__init__(daemon=True)
         self.config = config
         self.answer = answer            # answer(text) -> reply text
-        self.on_bind = on_bind or (lambda chat_id: None)
+        self.ask_owner = ask_owner      # ask_owner(chat_id, label) -> bool
         self.token = (config.get("telegram_token") or "").strip()
         self.chat_id = str(config.get("telegram_chat_id") or "").strip()
+        blocked = config.get("telegram_blocked") or []
+        self.blocked = set(str(item) for item in blocked if str(item).strip())
         self._stop = threading.Event()
         self._offset = 0
 
@@ -60,7 +67,45 @@ class TelegramBridge(threading.Thread):
         self.chat_id = str(chat_id)
         self.config.set("telegram_chat_id", self.chat_id)
         self.config.save()
-        self.on_bind(self.chat_id)
+
+    def _block(self, chat_id) -> None:
+        self.blocked.add(str(chat_id))
+        self.config.set("telegram_blocked", sorted(self.blocked))
+        self.config.save()
+
+    def _handle(self, chat: str, text: str, label: str = "") -> None:
+        """One incoming message: pair, refuse, or answer. Never auto-trusts."""
+        if not self.chat_id:
+            if chat in self.blocked:
+                send(self.token, chat, "الشات ده مرفوض.")
+                return
+            approved = False
+            try:
+                approved = bool(self.ask_owner(chat, label))
+            except Exception as exc:
+                log(f"telegram approval failed: {exc}")
+            if approved:
+                self._bind(chat)
+                send(self.token, chat, "تمام، ربطت الشات ده بجارفيس. ابعت سؤالك.")
+            else:
+                self._block(chat)
+                send(self.token, chat, "مقدرتش أربط الشات ده. جارفيس بيرفض أي شات "
+                                       "من غير موافقة صاحب اللابتوب.")
+            return
+        if chat != self.chat_id:
+            self._block(chat)
+            send(self.token, chat, "الشات ده مش مربوط بجارفيس.")
+            return
+        if text in ("/start", "/help"):
+            send(self.token, chat, "أنا جارفيس على اللابتوب. ابعت سؤالك.")
+            return
+        try:
+            reply = self.answer(text)
+        except Exception as exc:
+            reply = f"حصلت مشكلة: {exc}"
+        if reply and len(reply) > 3500:
+            reply = reply[:3500] + "…"
+        send(self.token, chat, reply or "(مفيش رد)")
 
     def run(self) -> None:
         if not self.token:
@@ -81,19 +126,8 @@ class TelegramBridge(threading.Thread):
                 text = (message.get("text") or "").strip()
                 if chat is None or not text:
                     continue
-                if not self.chat_id:
-                    self._bind(chat)
-                    send(self.token, chat, "تمام، ربطت الشات ده بجارفيس على اللابتوب. "
-                                           "ابعت أي حاجة وأنا أرد.")
-                    continue
-                if str(chat) != self.chat_id:
-                    send(self.token, chat, "الشات ده مش مربوط بجارفيس.")
-                    continue
-                if text in ("/start", "/help"):
-                    send(self.token, chat, "أنا جارفيس على اللابتوب. ابعت سؤالك أو أمرك.")
-                    continue
-                try:
-                    reply = self.answer(text)
-                except Exception as exc:
-                    reply = f"حصلت مشكلة: {exc}"
-                send(self.token, chat, reply or "(مفيش رد)")
+                name = " ".join(str((message.get("from") or {}).get(key) or "")
+                                for key in ("first_name", "last_name")).strip()
+                label = f"{name} (@{(message.get('from') or {}).get('username') or '—'})"
+                self._handle(str(chat), text, label)
+                continue

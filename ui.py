@@ -210,6 +210,42 @@ class ConfirmDialog(QDialog):
         layout.addLayout(buttons)
 
 
+class PairDialog(QDialog):
+    """Shown when an unknown Telegram chat tries to talk to Jarvis."""
+
+    def __init__(self, chat_id: str, label: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("شات تليجرام جديد")
+        self.setMinimumWidth(440)
+        self.setStyleSheet(theme.QSS)
+        self.setLayoutDirection(Qt.RightToLeft)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("شات تليجرام بيحاول يكلم جارفيس")
+        title.setStyleSheet("font-size:16px; font-weight:700;")
+        layout.addWidget(title)
+
+        body = QLabel(f"الاسم: {label}\nالشات: {chat_id}\n\nلو ده انت، وافق وهيبقى ده "
+                      "الشات الوحيد المسموح. لو مش انت، ارفضه وخلاص.")
+        body.setWordWrap(True)
+        body.setStyleSheet("font-size:12px;")
+        layout.addWidget(body)
+
+        buttons = QHBoxLayout()
+        no_button = QPushButton("لأ، ارفضه")
+        no_button.setDefault(True)
+        no_button.clicked.connect(self.reject)
+        yes_button = QPushButton("أيوه ده أنا")
+        yes_button.setObjectName("Primary")
+        yes_button.clicked.connect(self.accept)
+        buttons.addWidget(no_button)
+        buttons.addStretch(1)
+        buttons.addWidget(yes_button)
+        layout.addLayout(buttons)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: Config, parent=None) -> None:
         super().__init__(parent)
@@ -316,6 +352,18 @@ class SettingsDialog(QDialog):
         self.telegram.setLayoutDirection(Qt.LeftToRight)
         self.telegram.setPlaceholderText("123456789:AA…")
         layout.addWidget(self.telegram)
+        chat_id = str(cfg.get("telegram_chat_id") or "").strip()
+        chat_row = QHBoxLayout()
+        self.chat_label = QLabel("الشات المسموح: " + (chat_id or "لسه مفيش — ابعت للبوت "
+                                                      "وبعدها وافق هنا"))
+        self.chat_label.setObjectName("Hint")
+        self.chat_label.setWordWrap(True)
+        revoke = QPushButton("افصل الشات")
+        revoke.setEnabled(bool(chat_id))
+        revoke.clicked.connect(self._revoke_chat)
+        chat_row.addWidget(self.chat_label, 1)
+        chat_row.addWidget(revoke)
+        layout.addLayout(chat_row)
 
         layout.addWidget(self._section("السلوك"))
         self.voice_reply = QCheckBox("يرد عليّ بالصوت")
@@ -388,6 +436,11 @@ class SettingsDialog(QDialog):
         self.cfg.set("gemini_key", self.gemini.text().strip())
         self.cfg.set("groq_key", self.groq.text().strip())
         self.cfg.set("provider", self.provider.currentData())
+
+    def _revoke_chat(self) -> None:
+        self.cfg.set("telegram_chat_id", "")
+        self.cfg.save()
+        self.chat_label.setText("الشات المسموح: اتشال. ابعت للبوت وبعدها وافق هنا.")
 
     def _open(self, url: str) -> None:
         try:
@@ -596,14 +649,36 @@ class MainWindow(QWidget):
             from telegram_bridge import TelegramBridge
             if getattr(self, "telegram", None) is not None:
                 self.telegram.stop()
-            self.telegram = TelegramBridge(self.cfg, self._answer_telegram)
+            self.telegram = TelegramBridge(self.cfg, self._answer_telegram,
+                                           self.ask_owner_chat)
             self.telegram.start()
         except Exception as exc:
             log(f"telegram bridge failed: {exc}")
 
+    def ask_owner_chat(self, chat_id: str, label: str) -> bool:
+        """Ask inside the window whether this Telegram chat is really his."""
+        if self.headless:
+            return False
+        holder = {"ok": False}
+        event = threading.Event()
+
+        def show() -> None:
+            self.show_window()
+            dialog = PairDialog(chat_id, label, self)
+            holder["ok"] = dialog.exec_() == QDialog.Accepted
+            event.set()
+
+        QTimer.singleShot(0, show)
+        event.wait(180)
+        if holder["ok"]:
+            self.add_message(f"ربطت شات تليجرام {chat_id} ({label}).", "tool")
+        else:
+            self.add_message(f"رفضت شات تليجرام {chat_id} ({label}).", "tool")
+        return holder["ok"]
+
     def _answer_telegram(self, text: str) -> str:
         try:
-            result = self.brain.ask(text)
+            result = self.brain.ask(text, origin="telegram")
             return (result.get("text") or "").strip() or "(مفيش رد)"
         except BrainError as exc:
             return str(exc)
