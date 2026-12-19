@@ -387,6 +387,85 @@ def test_settings_utf8() -> None:
     check("a failed save is reported, not raised", result is False, str(result))
 
 
+def test_empty_reply_falls_through() -> None:
+    """A model that spends its budget thinking answers with nothing.
+
+    That is what the owner saw: a blank grey bubble. The chain must notice the
+    empty answer, log why, and ask the next model instead.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            model = payload.get("model", "")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if model == "thinker":
+                self.wfile.write(b'data: {"choices":[{"delta":{"reasoning":"thinking"}}]}\n\n')
+                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n')
+                self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":9,'
+                                 b'"completion_tokens":700}}\n\n')
+            else:
+                self.wfile.write(('data: {"choices":[{"delta":'
+                                  '{"content":"\u0623\u0647\u0644\u0627\u064b '
+                                  '\u0628\u064a\u0643"}}]}\n\n').encode("utf-8"))
+                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    import brain as brainmod
+    import providers as provmod
+    from providers import BrainError, GroqProvider
+
+    empty = GroqProvider("k", "thinker", base=url).stream("s", [{"role": "user", "text": "hi"}], [])
+    check("an empty reply is reported as empty, not as text", empty["text"] == "", empty["text"][:20])
+    check("the stop reason is kept for the log", empty["finish_reason"] == "length",
+          empty.get("finish_reason"))
+
+    original = brainmod.make_chain
+    try:
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "thinker", base=url), GroqProvider("k", "talker", base=url)]
+        engine = brainmod.Brain({})
+        text, timings = engine._stream_round("sys", [{"role": "user", "text": "hi"}], [], None)
+        check("the next model answers when the first one is empty", text.strip() == "أهلاً بيك", text)
+
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "thinker", base=url)]
+        raised = ""
+        try:
+            engine._stream_round("sys", [{"role": "user", "text": "hi"}], [], None)
+        except BrainError as exc:
+            raised = str(exc)
+        check("all models empty gives a clear message, not a blank bubble",
+              "فاضي" in raised, raised[:60])
+    finally:
+        brainmod.make_chain = original
+        server.shutdown()
+
+    import config
+    log_text = ""
+    try:
+        log_text = (Path(config.base_dir()) / "jarvis.log").read_text(encoding="utf-8")
+    except Exception:
+        pass
+    check("the log names the empty reply and the stop reason",
+          "EMPTY reply" in log_text and "finish=length" in log_text, log_text[-160:])
+    check("the log carries the token counts",
+          "completion_tokens=700" in log_text, log_text[-160:])
+
+
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -658,6 +737,7 @@ def main() -> int:
                       ("security", test_security), ("utf-8", test_settings_utf8),
                       ("full path", test_full_path_arabic),
                       ("strftime formats", test_no_non_ascii_strftime_format),
+                      ("empty reply", test_empty_reply_falls_through),
                       ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")

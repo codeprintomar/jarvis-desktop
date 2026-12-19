@@ -907,7 +907,9 @@ class MainWindow(QWidget):
     def on_answer(self, result: dict) -> None:
         self.chat.remove(getattr(self, "_thinking", None))
         self._thinking = None
-        text = (result.get("text") or "").strip() or "(مفيش رد)"
+        text = (result.get("text") or "").strip()
+        if not text:
+            text = "الموديل رجع رد فاضي. جرب تاني — ولو بتتكرر ابعتلي jarvis.log."
         if self._reply_bubble is not None:
             self._reply_bubble.set_text(text)
             self._reply_bubble = None

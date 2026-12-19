@@ -199,6 +199,7 @@ class Brain:
             {"role": "user", "text": text or "بص على الشاشة وقوللي فيها إيه."}]
         pending_images = list(images or [])
         final = ""
+        last_tool_result = ""
         first_ms = None
         model_name = ""
         for step in range(4):
@@ -217,6 +218,7 @@ class Brain:
             self.on_status(f"بيستخدم {name}…")
             log(f"tool {name} {args}")
             result_text, result_images = self._run_tool(name, args, toolmod, origin)
+            last_tool_result = result_text
             log(f"tool result: {result_text[:200]}")
             turns.append({"role": "model", "text": reply})
             turns.append({"role": "user", "text": "نتيجة الأداة:\n" + result_text[:3000]})
@@ -225,6 +227,12 @@ class Brain:
         else:
             final = final or "خلصت الخطوات ولسه محتاج أعرف أكتر."
 
+        if not final.strip():
+            # The tool did its job even if the model then went quiet: say so
+            # instead of showing an empty bubble.
+            final = (last_tool_result.strip()
+                     or "الموديل مردّش بكلام. جرب تاني — ولو بتتكرر، "
+                        "شوف jarvis.log أو غيّر الموديل من الإعدادات.")
         total_ms = int((time.time() - started) * 1000)
         self._remember_turn(text, final)
         self.last_timings = {"ttft_ms": first_ms, "total_ms": total_ms, "model": model_name}
@@ -254,17 +262,33 @@ class Brain:
 
         result = None
         last_error = None
+        empty_from = []
         for provider in chain:
             try:
                 result = provider.stream(system, turns, images, sink)
-                break
             except BrainError as exc:
                 last_error = exc
                 if state["emitted"]:
                     raise                    # already talking; don't start over
                 log(f"{provider.name} failed ({exc}); trying the next one")
                 continue
+            if (result.get("text") or "").strip():
+                break
+            # A model that spent its whole budget thinking returns an empty
+            # reply. That must never reach the window as a blank bubble: try
+            # the next model instead.
+            empty_from.append(f"{provider.name} ({result.get('finish_reason') or '?'})")
+            log(f"{provider.name} returned nothing (finish="
+                f"{result.get('finish_reason')}, reasoning_chars="
+                f"{result.get('reasoning_chars')}); trying the next model")
+            result = None
         if result is None:
+            if empty_from and not last_error:
+                raise BrainError(
+                    "الموديل رجع رد فاضي — صرف كل حد التوكنز في التفكير.\n"
+                    "جرب تاني؛ ولو بتتكرر غيّر الموديل من الإعدادات إلى "
+                    "qwen/qwen3.8-27b أو gemini-3.5-flash-lite.\n"
+                    f"({', '.join(empty_from)})")
             raise last_error or BrainError("مفيش موديل رد.")
         text = result.get("text", "")
         # The reply turned out to be plain text after all: show it now.

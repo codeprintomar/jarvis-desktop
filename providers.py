@@ -48,6 +48,13 @@ def _open(request, timeout=60):
     return urllib.request.urlopen(request, timeout=timeout)
 
 
+def _error_body(exc) -> str:
+    try:
+        return exc.read().decode("utf-8", "replace")[:400]
+    except Exception:
+        return ""
+
+
 # ------------------------------------------------------------------- groq
 
 class GroqProvider:
@@ -83,12 +90,33 @@ class GroqProvider:
             "messages": self._messages(system, turns, images),
             "stream": True,
             "temperature": 0.35,
-            "max_tokens": 700,
+            # gpt-oss thinks before it answers, and that thinking is paid for out
+            # of max_tokens. A small cap gets spent entirely on thinking and the
+            # answer comes back empty - that is exactly what the owner saw.
+            "max_tokens": 1500 if "gpt-oss" in model else 700,
+            "stream_options": {"include_usage": True},
         }
-        # The gpt-oss models think out loud unless told to keep it short, and
-        # then the answer comes back empty when the token cap is hit.
         if "gpt-oss" in model:
             payload["reasoning_effort"] = "low"
+        elif "qwen3" in model:
+            payload["reasoning_effort"] = "none"       # this model thinks by default
+        try:
+            return self._attempt(model, payload, on_delta)
+        except urllib.error.HTTPError as exc:
+            detail = _error_body(exc)
+            if exc.code != 400:
+                raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"))
+            # A model that does not know these fields: ask again with the plain
+            # request instead of failing the whole reply.
+            log(f"Groq rejected the extra fields ({detail[:200]}); retrying plain")
+            payload.pop("stream_options", None)
+            payload.pop("reasoning_effort", None)
+            try:
+                return self._attempt(model, payload, on_delta)
+            except urllib.error.HTTPError as again:
+                raise BrainError(_friendly(f"HTTP {again.code}: {_error_body(again)}"))
+
+    def _attempt(self, model: str, payload: dict, on_delta=None) -> dict:
         request = urllib.request.Request(
             self.base + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -96,15 +124,22 @@ class GroqProvider:
             headers={"Authorization": "Bearer " + self.key,
                      "Content-Type": "application/json",
                      "Accept": "text/event-stream",
-                     "User-Agent": "jarvis-desktop/1.2"})
+                     "User-Agent": "jarvis-desktop/1.5"})
         started = time.time()
         first = None
         pieces = []
+        finish = ""
+        usage = {}
+        thinking_chars = 0
+        tail = ""
         try:
             with _open(request) as response:
                 for raw in response:
                     line = raw.decode("utf-8", "replace").strip()
-                    if not line or not line.startswith("data:"):
+                    if not line:
+                        continue
+                    tail = line[:400]
+                    if not line.startswith("data:"):
                         continue
                     body = line[5:].strip()
                     if body == "[DONE]":
@@ -113,29 +148,48 @@ class GroqProvider:
                         chunk = json.loads(body)
                     except ValueError:
                         continue
+                    if chunk.get("usage"):
+                        usage = chunk["usage"] or {}
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
-                    delta = (choices[0].get("delta") or {}).get("content")
-                    if not delta:
+                    choice = choices[0]
+                    if choice.get("finish_reason"):
+                        finish = str(choice["finish_reason"])
+                    delta = choice.get("delta") or {}
+                    thought = delta.get("reasoning") or delta.get("reasoning_content")
+                    if thought:
+                        thinking_chars += len(thought)
+                    text = delta.get("content")
+                    if not text:
                         continue
                     if first is None:
                         first = time.time()
-                    pieces.append(delta)
+                    pieces.append(text)
                     if on_delta:
-                        on_delta(delta)
+                        on_delta(text)
         except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", "replace")[:400]
-            except Exception:
-                pass
-            raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"))
+            log(f"Groq HTTP {exc.code}: {_error_body(exc)}")
+            raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            log(f"Groq network error: {exc}")
             raise BrainError(_friendly(str(exc)))
         total = time.time()
-        return {"text": "".join(pieces),
+        text = "".join(pieces)
+        log(f"{self.name}: model={model} chars={len(text)} finish={finish or '-'} "
+            f"prompt_tokens={usage.get('prompt_tokens', '-')} "
+            f"completion_tokens={usage.get('completion_tokens', '-')} "
+            f"reasoning_chars={thinking_chars} "
+            f"ttft_ms={int(((first or total) - started) * 1000)}")
+        if not text.strip():
+            log(f"{self.name}: EMPTY reply (finish={finish or '-'}, "
+                f"reasoning_chars={thinking_chars}), last chunk: {tail}")
+        return {"text": text,
                 "model": model,
+                "finish_reason": finish,
+                "usage": usage,
+                "reasoning_chars": thinking_chars,
+                "raw_tail": tail,
                 "ttft_ms": int(((first or total) - started) * 1000),
                 "total_ms": int((total - started) * 1000)}
 
@@ -164,13 +218,18 @@ class GeminiProvider:
             contents.append({"role": "user", "parts": parts})
         return contents
 
-    def stream(self, system: str, turns: list, images: list, on_delta=None) -> dict:
+    def stream(self, system: str, turns: list, images: list, on_delta=None,
+               allow_thinking: bool = True) -> dict:
         url = (f"{self.base}/{self.model}:streamGenerateContent?alt=sse&key={self.key}")
         payload = {
             "system_instruction": {"parts": [{"text": system}]},
             "contents": self._contents(turns, images),
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 700},
+            # Newer Gemini models think first and that thinking is paid for out of
+            # maxOutputTokens, so keep a low budget and room to answer.
+            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1500},
         }
+        if allow_thinking and ("2.5" in self.model or "gemini-3" in self.model):
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
         request = urllib.request.Request(
             url, data=json.dumps(payload).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "Accept": "text/event-stream",
@@ -178,11 +237,17 @@ class GeminiProvider:
         started = time.time()
         first = None
         pieces = []
+        finish = ""
+        usage = {}
+        tail = ""
         try:
             with _open(request) as response:
                 for raw in response:
                     line = raw.decode("utf-8", "replace").strip()
-                    if not line or not line.startswith("data:"):
+                    if not line:
+                        continue
+                    tail = line[:400]
+                    if not line.startswith("data:"):
                         continue
                     body = line[5:].strip()
                     if not body:
@@ -191,7 +256,11 @@ class GeminiProvider:
                         chunk = json.loads(body)
                     except ValueError:
                         continue
+                    if chunk.get("usageMetadata"):
+                        usage = chunk["usageMetadata"] or {}
                     for candidate in chunk.get("candidates") or []:
+                        if candidate.get("finishReason"):
+                            finish = str(candidate["finishReason"])
                         for part in (candidate.get("content") or {}).get("parts") or []:
                             text = part.get("text")
                             if not text:
@@ -202,17 +271,26 @@ class GeminiProvider:
                             if on_delta:
                                 on_delta(text)
         except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", "replace")[:400]
-            except Exception:
-                pass
+            detail = _error_body(exc)
+            if exc.code == 400 and "thinkingConfig" in detail and payload["generationConfig"].pop("thinkingConfig", None):
+                log("Gemini does not know thinkingConfig for this model; retrying plain")
+                return self.stream(system, turns, images, on_delta, allow_thinking=False)
+            log(f"Gemini HTTP {exc.code}: {detail}")
             raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"))
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise BrainError(_friendly(str(exc)))
         total = time.time()
-        return {"text": "".join(pieces),
+        text = "".join(pieces)
+        log(f"{self.name}: model={self.model} chars={len(text)} finish={finish or '-'} "
+            f"prompt_tokens={usage.get('promptTokenCount', '-')} "
+            f"completion_tokens={usage.get('candidatesTokenCount', '-')} "
+            f"ttft_ms={int(((first or total) - started) * 1000)}")
+        if not text.strip():
+            log(f"{self.name}: EMPTY reply (finish={finish or '-'}, tail: {tail})")
+        return {"text": text,
                 "model": self.model,
+                "finish_reason": finish,
+                "usage": usage,
                 "ttft_ms": int(((first or total) - started) * 1000),
                 "total_ms": int((total - started) * 1000)}
 
@@ -255,7 +333,9 @@ def make_chain(config, wants_images: bool = False) -> list:
     else:
         if groq_key:
             chain.append(groq_main())
-            if (config.get("groq_fast_model") or "").strip():
+            spare = (config.get("groq_fast_model") or "").strip() or "qwen/qwen3.8-27b"
+            main_model = (config.get("groq_text_model") or "").strip()
+            if spare and spare != main_model:
                 chain.append(groq_spare())
         if gemini_key:
             chain.append(gemini())
