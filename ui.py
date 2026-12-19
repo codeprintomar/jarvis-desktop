@@ -1,0 +1,715 @@
+"""The window: one chat, one microphone, one screen button.
+
+Nothing here talks to a model directly. The heavy work runs on a worker thread
+so the window never freezes while an answer is on its way.
+"""
+from __future__ import annotations
+
+import datetime
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PyQt5.QtCore import (QEvent, QPoint, QSize, Qt, QThread, QTimer, QUrl,
+                          pyqtSignal)
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
+from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QComboBox, QDialog,
+                             QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+                             QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                             QSystemTrayIcon, QVBoxLayout, QWidget)
+
+import icons
+import theme
+from brain import Brain, BrainError
+from config import APP_NAME, VERSION, Config, base_dir, log
+from voice import Speaker, has_arabic, listen
+
+
+# --------------------------------------------------------------------- worker
+
+class AskWorker(QThread):
+    done = pyqtSignal(dict)
+    status = pyqtSignal(str)
+
+    def __init__(self, brain: Brain, text: str, screen: bool = False) -> None:
+        super().__init__()
+        self.brain = brain
+        self.text = text
+        self.screen = screen
+
+    def run(self) -> None:
+        try:
+            result = self.brain.ask(self.text, screen_hint=self.screen)
+        except BrainError as exc:
+            result = {"text": str(exc), "images": [], "ms": 0, "error": True}
+        except Exception as exc:                       # never lose the window
+            log(f"ask failed: {exc}")
+            result = {"text": f"حصلت مشكلة: {exc}", "images": [], "ms": 0, "error": True}
+        self.done.emit(result)
+
+
+class ListenWorker(QThread):
+    heard = pyqtSignal(str)
+
+    def __init__(self, groq_key: str) -> None:
+        super().__init__()
+        self.groq_key = groq_key
+
+    def run(self) -> None:
+        try:
+            text = listen(self.groq_key)
+        except Exception as exc:
+            log(f"listen failed: {exc}")
+            text = ""
+        self.heard.emit(text)
+
+
+class TestWorker(QThread):
+    result = pyqtSignal(str)
+
+    def __init__(self, brain: Brain) -> None:
+        super().__init__()
+        self.brain = brain
+
+    def run(self) -> None:
+        try:
+            answer = self.brain.ask("قول كلمة واحدة بس: تمام")
+            self.result.emit("شغال ✅  " + (answer.get("text") or "")[:60])
+        except BrainError as exc:
+            self.result.emit("مش شغال ❌  " + str(exc)[:200])
+        except Exception as exc:
+            self.result.emit(f"مش شغال ❌  {exc}")
+
+
+# ---------------------------------------------------------------------- pieces
+
+class Bubble(QFrame):
+    def __init__(self, text: str, kind: str = "bot", parent=None) -> None:
+        super().__init__(parent)
+        rtl = has_arabic(text)
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        label.setLayoutDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
+        label.setAlignment((Qt.AlignRight if rtl else Qt.AlignLeft) | Qt.AlignVCenter)
+        label.setObjectName({"user": "BubbleUser", "tool": "BubbleTool"}.get(kind, "BubbleBot"))
+        probe = QFont(theme.FONT)
+        probe.setPixelSize(14)
+        metrics = QFontMetrics(probe)
+        width = metrics.boundingRect(0, 0, 340, 10000, Qt.TextWordWrap, text).width()
+        label.setFixedWidth(max(90, min(380, width + 30)))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(label)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Minimum)
+
+
+class ChatArea(QScrollArea):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Chat")
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._body = QWidget()
+        self._body.setObjectName("ChatBody")
+        self._layout = QVBoxLayout(self._body)
+        self._layout.setContentsMargins(14, 14, 14, 14)
+        self._layout.setSpacing(9)
+        self._layout.addStretch(1)
+        self.setWidget(self._body)
+
+    def add(self, text: str, kind: str = "bot") -> None:
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        bubble = Bubble(text, kind)
+        if kind == "user":
+            row_layout.addStretch(1)
+            row_layout.addWidget(bubble)
+        else:
+            row_layout.addWidget(bubble)
+            row_layout.addStretch(1)
+        self._layout.insertWidget(self._layout.count() - 1, row)
+        QTimer.singleShot(30, self.scroll_bottom)
+        return row
+
+    def remove(self, row) -> None:
+        if row is not None:
+            self._layout.removeWidget(row)
+            row.setParent(None)
+            row.deleteLater()
+
+    def clear_all(self) -> None:
+        while self._layout.count() > 1:
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def scroll_bottom(self) -> None:
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+
+class ConfirmDialog(QDialog):
+    def __init__(self, reason: str, command: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("تأكيد تنفيذ أمر خطير")
+        self.setMinimumWidth(470)
+        self.setStyleSheet(theme.QSS)
+        self.setLayoutDirection(Qt.RightToLeft)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("وقفة أمان")
+        title.setStyleSheet("font-size:16px; font-weight:700;")
+        layout.addWidget(title)
+
+        body = QLabel(f"الأمر ده ممكن يكون خطير ({reason}). متأكد إنك عايز تنفّذه؟")
+        body.setWordWrap(True)
+        body.setAlignment(Qt.AlignRight)
+        body.setStyleSheet("font-size:12px;")
+        layout.addWidget(body)
+
+        command_label = QLabel(command)
+        command_label.setWordWrap(True)
+        command_label.setLayoutDirection(Qt.LeftToRight)
+        command_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        command_label.setStyleSheet(
+            f"background: {theme.PANEL_2}; border: 1px solid {theme.BORDER}; "
+            "border-radius: 8px; padding: 10px; font-family: Consolas, monospace; "
+            "font-size: 12px;")
+        layout.addWidget(command_label)
+
+        hint = QLabel("لو مش متأكد، اختار «لأ».")
+        hint.setObjectName("Hint")
+        layout.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        yes_button = QPushButton("أيوه، نفّذه")
+        yes_button.setObjectName("Danger")
+        yes_button.clicked.connect(self.accept)
+        no_button = QPushButton("لأ، متعملوش")
+        no_button.setDefault(True)
+        no_button.clicked.connect(self.reject)
+        buttons.addStretch(1)
+        buttons.addWidget(yes_button)
+        buttons.addWidget(no_button)
+        layout.addLayout(buttons)
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, cfg: Config, parent=None) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self.setWindowTitle("إعدادات Jarvis")
+        self.setMinimumWidth(480)
+        self.setStyleSheet(theme.QSS)
+        self.setLayoutDirection(Qt.RightToLeft)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+
+        header = QLabel("الإعدادات")
+        header.setStyleSheet("font-size:17px; font-weight:700;")
+        layout.addWidget(header)
+
+        intro = QLabel("المفاتيح دي مجانية ومحتاجة إيميل بس، من غير أي كارت بنك. "
+                       "حط مفتاح واحد على الأقل.")
+        intro.setWordWrap(True)
+        intro.setObjectName("Hint")
+        layout.addWidget(intro)
+
+        layout.addWidget(self._section("Google Gemini (مجاني — بيشوف الصور)"))
+        self.gemini = QLineEdit(cfg.get("gemini_key"))
+        self.gemini.setEchoMode(QLineEdit.Password)
+        self.gemini.setPlaceholderText("AIza…")
+        layout.addWidget(self.gemini)
+        gemini_row = QHBoxLayout()
+        gemini_link = QPushButton("افتح صفحة المفتاح")
+        gemini_link.clicked.connect(lambda: self._open("https://aistudio.google.com/app/apikey"))
+        gemini_row.addWidget(gemini_link)
+        gemini_row.addStretch(1)
+        layout.addLayout(gemini_row)
+
+        layout.addWidget(self._section("Groq (مجاني — أسرع، وبيسمع الصوت)"))
+        self.groq = QLineEdit(cfg.get("groq_key"))
+        self.groq.setEchoMode(QLineEdit.Password)
+        self.groq.setPlaceholderText("gsk_…")
+        layout.addWidget(self.groq)
+        groq_row = QHBoxLayout()
+        groq_link = QPushButton("افتح صفحة المفتاح")
+        groq_link.clicked.connect(lambda: self._open("https://console.groq.com/keys"))
+        groq_row.addWidget(groq_link)
+        groq_row.addStretch(1)
+        layout.addLayout(groq_row)
+
+        layout.addWidget(self._section("الموديل"))
+        self.provider = QComboBox()
+        self.provider.addItem("تلقائي (الأفضل المتاح)", "auto")
+        self.provider.addItem("Gemini", "gemini")
+        self.provider.addItem("Groq", "groq")
+        index = self.provider.findData(cfg.get("provider", "auto"))
+        self.provider.setCurrentIndex(max(0, index))
+        layout.addWidget(self.provider)
+
+        layout.addWidget(self._section("السلوك"))
+        self.voice_reply = QCheckBox("يرد عليّ بالصوت")
+        self.voice_reply.setChecked(bool(cfg.get("voice_reply")))
+        self.autostart = QCheckBox("يفتح مع الويندوز ويفضل في التراي")
+        self.autostart.setChecked(bool(cfg.get("autostart")))
+        self.confirm = QCheckBox("يسألني قبل أي أمر خطير")
+        self.confirm.setChecked(bool(cfg.get("confirm_dangerous")))
+        self.confirm.setEnabled(False)
+        layout.addWidget(self.voice_reply)
+        layout.addWidget(self.autostart)
+        layout.addWidget(self.confirm)
+
+        self.test_label = QLabel("")
+        self.test_label.setObjectName("Hint")
+        self.test_label.setWordWrap(True)
+        layout.addWidget(self.test_label)
+
+        buttons = QHBoxLayout()
+        test_button = QPushButton("اختبر الاتصال")
+        test_button.clicked.connect(self._test)
+        cancel = QPushButton("إلغاء")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("حفظ")
+        save.setObjectName("Primary")
+        save.clicked.connect(self._save)
+        buttons.addWidget(test_button)
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+        self._apply_fields()
+
+    def _section(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("Section")
+        return label
+
+    def _apply_fields(self) -> None:
+        self.cfg.set("gemini_key", self.gemini.text().strip())
+        self.cfg.set("groq_key", self.groq.text().strip())
+        self.cfg.set("provider", self.provider.currentData())
+
+    def _open(self, url: str) -> None:
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    def _test(self) -> None:
+        self._apply_fields()
+        self.test_label.setText("بجرّب…")
+        brain = Brain(self.cfg)
+        self.worker = TestWorker(brain)
+        self.worker.result.connect(self.test_label.setText)
+        self.worker.start()
+
+    def _save(self) -> None:
+        self._apply_fields()
+        self.cfg.set("voice_reply", self.voice_reply.isChecked())
+        self.cfg.set("autostart", self.autostart.isChecked())
+        self.cfg.save()
+        self.accept()
+
+
+# ----------------------------------------------------------------- main window
+
+class MainWindow(QWidget):
+    hotkey_toggle = pyqtSignal()
+    hotkey_screen = pyqtSignal()
+
+    def __init__(self, cfg: Config, headless: bool = False) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self.headless = headless
+        self.brain = Brain(cfg, confirm_cb=self.ask_confirm, on_status=self.set_status)
+        self.speaker = Speaker()
+        self._busy = False
+        self._worker = None
+        self._listen_worker = None
+        self._hotkey_listener = None
+        self._tray = None
+
+        self.setWindowTitle(APP_NAME)
+        self.setStyleSheet(theme.QSS)
+        self.setMinimumSize(430, 560)
+        self.resize(520, 700)
+        self._build()
+        self._place_window()
+        if not headless:
+            self._setup_tray()
+            self._setup_hotkeys()
+        self.hotkey_toggle.connect(self.on_hotkey_toggle)
+        self.hotkey_screen.connect(self.on_hotkey_screen)
+
+        if not headless:
+            if not self.brain.has_key():
+                QTimer.singleShot(400, self.show_welcome)
+            else:
+                self.add_message("أهلاً يا عمر 👋 أنا جارفيس. اسألني أي حاجة، أو قول "
+                                 "«بص على الشاشة» وأنا أقولك فيها إيه.", "bot")
+
+    # ------------------------------------------------------------------ build
+    def _build(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        header = QWidget()
+        header.setObjectName("Header")
+        header.setFixedHeight(64)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 8, 12, 8)
+        header_layout.setSpacing(10)
+
+        avatar = QLabel()
+        avatar.setObjectName("Avatar")
+        avatar.setFixedSize(36, 36)
+        avatar.setAlignment(Qt.AlignCenter)
+        avatar.setPixmap(icons.logo_pixmap(36))
+
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        self.title_label = QLabel("Jarvis")
+        self.title_label.setObjectName("Title")
+        self.status_label = QLabel("جاهز")
+        self.status_label.setObjectName("Status")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.status_label)
+
+        settings_button = QPushButton()
+        settings_button.setIcon(icons.gear_icon())
+        settings_button.setObjectName("Icon")
+        settings_button.setFixedWidth(38)
+        settings_button.setToolTip("الإعدادات")
+        settings_button.clicked.connect(self.open_settings)
+
+        header_layout.addWidget(avatar)
+        header_layout.addLayout(titles)
+        header_layout.addStretch(1)
+        header_layout.addWidget(settings_button)
+        outer.addWidget(header)
+
+        self.chat = ChatArea()
+        outer.addWidget(self.chat, 1)
+
+        composer = QWidget()
+        composer.setObjectName("Composer")
+        composer_layout = QHBoxLayout(composer)
+        composer_layout.setContentsMargins(12, 10, 12, 12)
+        composer_layout.setSpacing(8)
+
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("اكتب سؤالك… أو اضغط Ctrl+Alt+Space واتكلم")
+        self.input.returnPressed.connect(self.submit)
+        self.input.setLayoutDirection(Qt.RightToLeft)
+
+        self.mic_button = QPushButton()
+        self.mic_button.setIcon(icons.mic_icon())
+        self.mic_button.setObjectName("Icon")
+        self.mic_button.setFixedWidth(40)
+        self.mic_button.setToolTip("اتكلم (Ctrl+Alt+Space)")
+        self.mic_button.clicked.connect(self.start_listening)
+
+        self.screen_button = QPushButton()
+        self.screen_button.setIcon(icons.monitor_icon())
+        self.screen_button.setObjectName("Icon")
+        self.screen_button.setFixedWidth(40)
+        self.screen_button.setToolTip("بص على الشاشة (Ctrl+Alt+S)")
+        self.screen_button.clicked.connect(self.ask_screen)
+
+        self.send_button = QPushButton()
+        self.send_button.setIcon(icons.send_icon())
+        self.send_button.setObjectName("Primary")
+        self.send_button.setFixedWidth(44)
+        self.send_button.clicked.connect(self.submit)
+
+        composer_layout.addWidget(self.mic_button)
+        composer_layout.addWidget(self.screen_button)
+        composer_layout.addWidget(self.input, 1)
+        composer_layout.addWidget(self.send_button)
+        outer.addWidget(composer)
+
+    def _place_window(self) -> None:
+        x, y = self.cfg.get("window_x"), self.cfg.get("window_y")
+        if isinstance(x, int) and isinstance(y, int):
+            self.move(x, y)
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = app_icon()
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("Jarvis — مساعدك على اللابتوب")
+        menu = QMenu()
+        show_action = QAction("افتح جارفيس", self)
+        show_action.triggered.connect(self.show_window)
+        talk_action = QAction("اتكلم معايا", self)
+        talk_action.triggered.connect(self.start_listening)
+        screen_action = QAction("بص على الشاشة", self)
+        screen_action.triggered.connect(self.ask_screen)
+        settings_action = QAction("الإعدادات", self)
+        settings_action.triggered.connect(self.open_settings)
+        quit_action = QAction("خروج", self)
+        quit_action.triggered.connect(self.quit_app)
+        for action in (show_action, talk_action, screen_action, settings_action):
+            menu.addAction(action)
+        menu.addSeparator()
+        menu.addAction(quit_action)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(
+            lambda reason: self.show_window() if reason == QSystemTrayIcon.Trigger else None)
+        self._tray.show()
+
+    def _setup_hotkeys(self) -> None:
+        try:
+            from pynput import keyboard
+        except ImportError:
+            log("pynput missing: hotkeys off")
+            return
+        combos = {"<ctrl>+<alt>+space": self.hotkey_toggle.emit,
+                  "<ctrl>+<alt>+s": self.hotkey_screen.emit,
+                  "<ctrl>+<alt>+j": self.hotkey_toggle.emit}
+        try:
+            self._hotkey_listener = keyboard.GlobalHotKeys(combos)
+            self._hotkey_listener.daemon = True
+            self._hotkey_listener.start()
+        except Exception as exc:
+            log(f"hotkeys failed: {exc}")
+
+    # ------------------------------------------------------------------- chat
+    def add_message(self, text: str, kind: str = "bot") -> None:
+        self.chat.add(text, kind)
+
+    def set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.send_button.setEnabled(not busy)
+        self.mic_button.setEnabled(not busy)
+        self.screen_button.setEnabled(not busy)
+        if not busy:
+            self.set_status(self._ready_text())
+
+    def _ready_text(self) -> str:
+        try:
+            provider = self.brain.provider().name
+        except BrainError:
+            provider = "بدون مفتاح"
+        return f"جاهز • {provider}"
+
+    def show_welcome(self) -> None:
+        self.add_message(
+            "أهلاً يا عمر 👋\n"
+            "أنا جارفيس، مساعدك على اللابتوب. قبل ما نبدأ محتاج مفتاح مجاني واحد "
+            "(Gemini أو Groq) — من غير كارت بنك.\n"
+            "افتح الإعدادات ⚙ وحط المفتاح، وبعدها أقدر أجاوب على أي سؤال، "
+            "أبص على الشاشة، أقرأ ملفاتك، وأفتح البرامج.", "bot")
+        self.set_status("محتاج مفتاح من الإعدادات")
+        self.open_settings()
+
+    def submit(self, text: str = "", screen: bool = False) -> None:
+        if self._busy:
+            return
+        question = (text or self.input.text()).strip()
+        if not question and not screen:
+            return
+        if screen and not question:
+            question = "بص على الشاشة وقوللي فيها إيه، ولو فيه حاجة مهمة نبهني."
+        self.input.clear()
+        self.add_message(question, "user")
+        self.set_busy(True)
+        self.set_status("بيفكر…")
+        self._thinking = self.chat.add("بيفكر…", "tool")
+        self._worker = AskWorker(self.brain, question, screen)
+        self._worker.done.connect(self.on_answer)
+        self._worker.status.connect(self.set_status)
+        self._worker.start()
+
+    def on_answer(self, result: dict) -> None:
+        self.chat.remove(getattr(self, "_thinking", None))
+        self._thinking = None
+        text = (result.get("text") or "").strip() or "(مفيش رد)"
+        self.add_message(text, "bot")
+        self.set_busy(False)
+        ms = result.get("ms") or 0
+        if ms:
+            self.set_status(f"{self._ready_text()} • {ms / 1000:.1f}s")
+        if self.cfg.get("voice_reply") and not result.get("error"):
+            self.speaker.say(text, enabled=True)
+
+    # ------------------------------------------------------------------ voice
+    def start_listening(self) -> None:
+        if self._busy or self._listen_worker is not None:
+            return
+        self.set_status("بسمعك… اتكلم")
+        self.mic_button.setEnabled(False)
+        self._listen_worker = ListenWorker(self.cfg.get("groq_key", ""))
+        self._listen_worker.heard.connect(self.on_heard)
+        self._listen_worker.start()
+
+    def on_heard(self, text: str) -> None:
+        self._listen_worker = None
+        self.mic_button.setEnabled(True)
+        if not text:
+            self.set_status("مسمعتش حاجة — جرب تاني")
+            return
+        self.input.setText(text)
+        self.submit()
+
+    def ask_screen(self) -> None:
+        if self._busy:
+            return
+        self.submit("بص على الشاشة وقوللي فيها إيه.", screen=True)
+
+    # --------------------------------------------------------------- settings
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self.cfg, self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.cfg.load()
+            self.brain = Brain(self.cfg, confirm_cb=self.ask_confirm, on_status=self.set_status)
+            try:
+                import tools as toolmod
+                toolmod.set_autostart(bool(self.cfg.get("autostart")))
+            except Exception as exc:
+                log(f"autostart failed: {exc}")
+            self.set_status(self._ready_text())
+            self.add_message("تمام، الإعدادات اتحفظت.", "tool")
+
+    def ask_confirm(self, reason: str, command: str) -> bool:
+        """Block the worker thread until the owner answers in the window."""
+        if self.headless:
+            return False
+        holder = {"ok": False}
+        event = threading.Event()
+
+        def show() -> None:
+            self.show_window()
+            dialog = ConfirmDialog(reason, command, self)
+            holder["ok"] = dialog.exec_() == QDialog.Accepted
+            event.set()
+
+        QTimer.singleShot(0, show)
+        event.wait(120)
+        return holder["ok"]
+
+    # ------------------------------------------------------------ window glue
+    def show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def on_hotkey_toggle(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.show_window()
+            self.input.setFocus()
+
+    def on_hotkey_screen(self) -> None:
+        self.show_window()
+        self.ask_screen()
+
+    def quit_app(self) -> None:
+        self.cfg.set("window_x", self.x())
+        self.cfg.set("window_y", self.y())
+        self.cfg.save()
+        if self._hotkey_listener is not None:
+            try:
+                self._hotkey_listener.stop()
+            except Exception:
+                pass
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:      # closing hides to the tray
+        self.cfg.set("window_x", self.x())
+        self.cfg.set("window_y", self.y())
+        self.cfg.save()
+        if self._tray is not None and self.cfg.get("autostart"):
+            event.ignore()
+            self.hide()
+            self._tray.showMessage("Jarvis", "لسه شغال في التراي. اضغط Ctrl+Alt+Space.",
+                                   QSystemTrayIcon.Information, 2500)
+        else:
+            event.accept()
+
+
+# ----------------------------------------------------------------------- icon
+
+def app_icon() -> QIcon:
+    icon_path = base_dir() / "assets" / "icon.ico"
+    if icon_path.exists():
+        return QIcon(str(icon_path))
+    return icons.logo_icon()
+
+
+# --------------------------------------------------------------------- probes
+
+def render_screens(outdir: str) -> int:
+    """Used by --selftest: draw every screen to a PNG so the build can prove it."""
+    target = Path(outdir)
+    target.mkdir(parents=True, exist_ok=True)
+    cfg = Config()
+    window = MainWindow(cfg, headless=True)
+    window.chat.clear_all()
+    window.add_message("عايز أعرف إيه اللي على الشاشة دلوقتي", "user")
+    window.add_message("على الشاشة برنامج VS Code مفتوح على ملف main.py، وفيه 3 أخطاء "
+                       "في التيرمنال تحت. تحب أقرأهملك؟", "bot")
+    window.add_message("اقرأ الملف اللي على الديسكتوب واسمه تقرير.pdf", "user")
+    window.add_message("الملف 12 صفحة، أهم حاجة فيه إن مبيعات ديسمبر زادت 18% عن نوفمبر.",
+                       "bot")
+    window.set_status("جاهز • Gemini")
+    window.resize(520, 700)
+    window.show()
+    QApplication.processEvents()
+    time.sleep(0.2)
+    QApplication.processEvents()
+    window.grab().save(str(target / "01-main-ar.png"))
+
+    window.chat.clear_all()
+    window.add_message("open chrome and tell me what's on screen", "user")
+    window.add_message("Chrome is open on the CodePrint dashboard. Nothing looks broken.",
+                       "bot")
+    QApplication.processEvents()
+    window.grab().save(str(target / "02-main-en.png"))
+
+    settings = SettingsDialog(cfg)
+    settings.show()
+    QApplication.processEvents()
+    settings.grab().save(str(target / "03-settings.png"))
+    settings.close()
+
+    confirm = ConfirmDialog("حذف ملفات أو فولدرات",
+                            "del /s C:\\Users\\omar\\Desktop\\*")
+    confirm.show()
+    QApplication.processEvents()
+    confirm.grab().save(str(target / "04-safety.png"))
+    confirm.close()
+
+    window.close()
+    return 0
+
+
+def run_demo() -> int:
+    """--demo: a live window with a sample conversation, for the desktop shot."""
+    cfg = Config()
+    window = MainWindow(cfg, headless=False)
+    window.chat.clear_all()
+    window.add_message("افتح كروم", "user")
+    window.add_message("فتحت chrome.", "bot")
+    window.add_message("بص على الشاشة وقوللي فيها إيه", "user")
+    window.add_message("على الشاشة جوجل مفتوح على صفحة البحث، وفيه 6 تابات. "
+                       "التاب النشط فيه نتايج بحث عن Python.", "bot")
+    window.show_window()
+    return 0

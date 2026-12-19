@@ -1,0 +1,139 @@
+name: build-windows
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "proof/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller==6.11.1
+
+      - name: Smoke test the app on Windows
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: pwsh
+        run: |
+          python tests/smoke.py 2>&1 | Tee-Object -FilePath smoke-log.txt
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content smoke-log.txt | Select-Object -Last 40
+            throw "the smoke test failed"
+          }
+
+      - name: Build the program folder
+        run: pyinstaller --noconfirm --clean Jarvis.spec
+
+      - name: Confirm the executable exists
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist/Jarvis/Jarvis.exe
+          "{0} - {1:N1} MB" -f $exe.Name, ($exe.Length / 1MB)
+          if ($exe.Length -lt 1MB) { throw "executable is suspiciously small" }
+          $total = (Get-ChildItem dist/Jarvis -Recurse | Measure-Object -Property Length -Sum).Sum
+          "whole folder: {0:N1} MB" -f ($total / 1MB)
+
+      - name: Draw every screen from the built EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path proof | Out-Null
+          $process = Start-Process -FilePath "dist\Jarvis\Jarvis.exe" `
+            -ArgumentList "--selftest", "proof" -PassThru -Wait
+          "self-test exit code: $($process.ExitCode)"
+          if ($process.ExitCode -ne 0) {
+            $env:QT_QPA_PLATFORM = "offscreen"
+            $process = Start-Process -FilePath "dist\Jarvis\Jarvis.exe" `
+              -ArgumentList "--selftest", "proof" -PassThru -Wait
+            "self-test exit code (offscreen): $($process.ExitCode)"
+            if ($process.ExitCode -ne 0) { throw "the EXE could not render its screens" }
+          }
+          Get-ChildItem proof | Select-Object Name, Length | Format-Table
+
+      - name: Photograph the real window on the desktop
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath "dist\Jarvis\Jarvis.exe" -ArgumentList "--demo" -PassThru
+          Start-Sleep -Seconds 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "the app exited on its own (code $($app.ExitCode))" }
+          "process alive, pid $($app.Id)"
+          Get-Process -Id $app.Id | Select-Object Id, MainWindowTitle | Format-List
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("proof\05-desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $graphics.Dispose()
+          $bitmap.Dispose()
+          Stop-Process -Id $app.Id -Force
+          "desktop screenshot saved"
+
+      - name: Keep the screenshots in the repository
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f proof || true
+          git commit -m "ci: screenshots from the Windows build [skip ci]" || echo "nothing new"
+          git push || echo "nothing to push"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          Get-Item "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" | Select-Object FullName
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "installer\JarvisDesktop.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          $setup = Get-Item dist\JarvisSetup.exe
+          "{0} - {1:N1} MB" -f $setup.Name, ($setup.Length / 1MB)
+
+      - name: Zip the portable folder
+        shell: pwsh
+        run: Compress-Archive -Path dist\Jarvis\* -DestinationPath dist\Jarvis-portable.zip -Force
+
+      - name: Publish the build as a release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          gh release delete latest --yes --cleanup-tag || true
+          git push origin :refs/tags/latest || true
+          sleep 2
+          gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
+            --title "Jarvis for Windows (build ${{ github.run_number }})" \
+            --notes "Jarvis 1.0.0, the laptop assistant.
+
+          JarvisSetup.exe installs the program and asks which folder to use (D:\\Jarvis is the default).
+          Settings, memory and the log live in that same folder.
+          Jarvis-portable.zip is the same build without an installer: unzip anywhere and run Jarvis.exe.
+          The screenshots in this release were taken from this exact build on a Windows machine.
+          Built from commit ${{ github.sha }}."
