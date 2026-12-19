@@ -328,7 +328,7 @@ class MainWindow(QWidget):
     hotkey_toggle = pyqtSignal()
     hotkey_screen = pyqtSignal()
 
-    def __init__(self, cfg: Config, headless: bool = False) -> None:
+    def __init__(self, cfg: Config, headless: bool = False, welcome: bool = True) -> None:
         super().__init__()
         self.cfg = cfg
         self.headless = headless
@@ -352,7 +352,7 @@ class MainWindow(QWidget):
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
 
-        if not headless:
+        if not headless and welcome:
             if not self.brain.has_key():
                 QTimer.singleShot(400, self.show_welcome)
             else:
@@ -704,7 +704,7 @@ def render_screens(outdir: str) -> int:
 def run_demo() -> int:
     """--demo: a live window with a sample conversation, for the desktop shot."""
     cfg = Config()
-    window = MainWindow(cfg, headless=False)
+    window = MainWindow(cfg, headless=False, welcome=False)
     window.chat.clear_all()
     window.add_message("افتح كروم", "user")
     window.add_message("فتحت chrome.", "bot")

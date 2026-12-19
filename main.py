@@ -39,8 +39,11 @@ def main() -> int:
         print(f"Jarvis {VERSION}")
         return 0
 
-    if args.selftest:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # The self-test renders with the normal platform so the screenshots show the
+    # real fonts; set JARVIS_OFFSCREEN=1 (or pass it from the build) to force
+    # the headless platform when there is no desktop at all.
+    if args.selftest and os.environ.get("JARVIS_OFFSCREEN") == "1":
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
     sys.excepthook = _log_crash
 
