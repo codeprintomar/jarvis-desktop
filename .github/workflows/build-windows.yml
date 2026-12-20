@@ -173,8 +173,8 @@ jobs:
           Fixed from 1.6.4: an answer could land in the wrong bubble and a long reply could arrive as broken
           text. Each question now has its own worker and its own bubble, replies are drawn as plain text (never
           as rich text), a tool that hangs gives up after 30 seconds instead of freezing the whole question, a
-          reply cut off by the length limit says so, and opening an app or a site answers immediately - "open
-          Todoery" opens it in one step instead of waiting on the model.
+          reply cut off by the length limit says so, and opening an app or a site answers immediately -
+          opening Todoery happens in one step instead of waiting on the model.
 
           The dashboard matches the reference image: the sidebar with labelled items (plus a Chat item), the
           hero with the Jarvis emblem and the listening button, System Status with the CPU/RAM/GPU rings and the
