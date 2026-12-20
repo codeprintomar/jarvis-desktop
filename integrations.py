@@ -37,6 +37,7 @@ MUTATING = {
     "make_report": "هيكتب ملف PDF على الجهاز",
     "make_csv": "هيكتب ملف CSV على الجهاز",
     "write_file": "هيكتب ملف على الجهاز",
+    "write_doc": "هيكتب ملف وورد على الجهاز",
 }
 
 
@@ -479,6 +480,47 @@ def read_table_tool(args, config) -> str:
 def search_in_files_tool(args, config) -> str:
     import assistant
     return assistant.search_in_files(str(args.get("folder") or ""), str(args.get("text") or ""))
+
+
+@tool("diagnose", "diagnose()", "يفحص جارفيس نفسه ويقول إيه اللي محتاج تظبيط")
+def diagnose_tool(args, config) -> str:
+    import assistant
+    return assistant.diagnose(config)
+
+
+@tool("clipboard_history", "clipboard_history(query)", "يدور في اللي اتنسخ قبل كده")
+def clipboard_history_tool(args, config) -> str:
+    import assistant
+    return assistant.clipboard_history(str(args.get("query") or ""))
+
+
+@tool("smart_search", "smart_search(query, folder)", "بحث واحد في اللابتوب والنت مع بعض")
+def smart_search_tool(args, config) -> str:
+    import assistant
+    return assistant.smart_search(str(args.get("query") or args.get("text") or ""),
+                                  str(args.get("folder") or ""))
+
+
+@tool("open_apps", "open_apps()", "البرامج المفتوحة دلوقتي واللي قدامك")
+def open_apps_tool(args, config) -> str:
+    import assistant
+    return assistant.open_apps()
+
+
+@tool("write_doc", "write_doc(title, lines)", "يعمل ملف وورد (docx) من عنوان وسطور")
+def write_doc_tool(args, config) -> str:
+    import assistant
+    lines = args.get("lines") or args.get("content") or []
+    if isinstance(lines, str):
+        lines = lines.split("\n")
+    return assistant.make_docx(str(args.get("title") or "مستند"), lines,
+                               str(args.get("path") or ""))
+
+
+@tool("command_center", "command_center()", "حالة الجهاز والبرامج والخدمات وآخر الشغل")
+def command_center_tool(args, config) -> str:
+    import assistant
+    return assistant.command_center(config)
 
 
 @tool("make_report", "make_report(title, lines)", "يعمل تقرير PDF على الديسكتوب")

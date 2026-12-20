@@ -355,3 +355,341 @@ class ReminderWatch(threading.Thread):
                 self.notify(warning)
         if len(self._seen) > 500:
             self._seen = set(list(self._seen)[-200:])
+
+
+# --------------------------------------------------------------- open programs
+
+def _window_titles(limit: int = 20) -> list[str]:
+    """The windows the owner can actually see, front-most first on Windows."""
+    if not IS_WIN:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        titles: list[str] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def callback(hwnd, _lparam):
+            if user32.IsWindowVisible(hwnd):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length:
+                    buffer = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buffer, length + 1)
+                    title = buffer.value.strip()
+                    if title and title not in titles:
+                        titles.append(title)
+            return True
+
+        user32.EnumWindows(callback, 0)
+        return titles[:limit]
+    except Exception as exc:
+        log(f"window list failed: {exc}")
+        return []
+
+
+def foreground_app() -> str:
+    if not IS_WIN:
+        return ""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        length = user32.GetWindowTextLengthW(hwnd)
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        return buffer.value.strip()
+    except Exception:
+        return ""
+
+
+def open_apps(limit: int = 10) -> str:
+    titles = _window_titles(limit + 4)
+    front = foreground_app()
+    if not titles:
+        return "مش شايف نوافذ مفتوحة (أو مش قادر أقراها على النظام ده)."
+    lines = []
+    if front:
+        lines.append(f"قدامك دلوقتي: {front}")
+    others = [title for title in titles if title != front][:limit]
+    if others:
+        lines.append("ومفتوح كمان: " + "، ".join(others))
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ smart search
+
+LOCAL_ROOTS = ("Desktop", "Documents", "Downloads", "Pictures")
+TEXT_SUFFIXES = {".txt", ".md", ".py", ".js", ".json", ".csv", ".pdf", ".docx",
+                 ".html", ".log", ".xlsx", ".ts", ".java", ".cpp"}
+
+
+def _local_roots(folder: str = "") -> list[Path]:
+    if folder:
+        return [Path(os.path.expandvars(os.path.expanduser(folder)))]
+    home = Path.home()
+    roots = [home / name for name in LOCAL_ROOTS if (home / name).is_dir()]
+    return roots or [home]
+
+
+def search_local(query: str, folder: str = "", limit: int = 6) -> list[str]:
+    """Files whose name matches, then files whose text matches."""
+    needle = (query or "").strip().lower()
+    if not needle:
+        return []
+    import tools as toolmod
+    by_name: list[str] = []
+    by_text: list[str] = []
+    scanned = 0
+    for root in _local_roots(folder):
+        if not root.is_dir():
+            continue
+        for current, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "$", "node_modules",
+                                                            "__pycache__", "AppData"))][:20]
+            for name in files:
+                if len(by_name) + len(by_text) >= limit or scanned > 600:
+                    break
+                path = Path(current) / name
+                if needle in name.lower():
+                    by_name.append(f"{path}  (بالاسم)")
+                    continue
+                if path.suffix.lower() not in TEXT_SUFFIXES:
+                    continue
+                scanned += 1
+                try:
+                    body, _images = toolmod.read_file(str(path))
+                except Exception:
+                    continue
+                index = (body or "").lower().find(needle)
+                if index >= 0:
+                    snippet = " ".join((body[max(0, index - 40):index + 120] or "").split())
+                    by_text.append(f"{path}\n   …{snippet}…")
+    return (by_name + by_text)[:limit]
+
+
+def smart_search(query: str, folder: str = "", web: bool = True, limit: int = 5) -> str:
+    """One search: the laptop and the web, in one answer."""
+    query = (query or "").strip()
+    if not query:
+        return "اكتب الكلمة اللي أدور بيها."
+    lines = [f"بحث عن «{query}»:"]
+    local = search_local(query, folder, limit)
+    lines.append("\nعلى اللابتوب:")
+    lines.extend(local or ["   مفيش ملفات فيها الكلمة دي."])
+    if web:
+        lines.append("\nعلى النت:")
+        try:
+            import browsing
+            hits = browsing.web_search(query, limit)
+            if hits:
+                for hit in hits:
+                    lines.append(f"   {hit.get('title')}\n      {hit.get('url')}")
+            else:
+                lines.append("   مفيش نتايج.")
+        except Exception as exc:
+            lines.append(f"   البحث على النت فشل: {exc}")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------ word documents
+
+def make_docx(title: str, lines: list, path: str = "") -> str:
+    """A real Word file, written with the standard library only."""
+    from xml.sax.saxutils import escape
+    title = (title or "مستند").strip()
+    body_lines = [str(item) for item in (lines or []) if str(item).strip()]
+    if path:
+        target = Path(os.path.expandvars(os.path.expanduser(path.strip())))
+    else:
+        safe = re.sub(r"[^\w\u0600-\u06FF -]", "", title)[:40] or "document"
+        target = Path.home() / "Desktop" / (safe + ".docx")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    paragraphs = [title] + body_lines
+    chunks = []
+    for index, text in enumerate(paragraphs):
+        props = '<w:pPr><w:b/><w:sz w:val="32"/></w:pPr>' if index == 0 else ""
+        chunks.append(f'<w:p>{props}<w:r><w:rPr><w:rtl/></w:rPr>'
+                      f'<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>')
+    document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                'wordprocessingml/2006/main"><w:body>' + "".join(chunks) +
+                '<w:sectPr/></w:body></w:document>')
+    content_types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/'
+                     'content-types"><Default Extension="rels" ContentType="application/'
+                     'vnd.openxmlformats-package.relationships+xml"/><Default Extension='
+                     '"xml" ContentType="application/xml"/><Override PartName="/word/'
+                     'document.xml" ContentType="application/vnd.openxmlformats-'
+                     'officedocument.wordprocessingml.document.main+xml"/></Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            'relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats'
+            '.org/officeDocument/2006/relationships/officeDocument" Target="word/'
+            'document.xml"/></Relationships>')
+    try:
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("[Content_Types].xml", content_types)
+            bundle.writestr("_rels/.rels", rels)
+            bundle.writestr("word/document.xml", document)
+    except Exception as exc:
+        return f"مقدرتش أكتب الملف: {exc}"
+    return f"كتبت ملف وورد: {target}"
+
+
+# ----------------------------------------------------------- command center
+
+def ai_status(config) -> str:
+    """Which of the free services are actually configured."""
+    def mark(value) -> str:
+        return "مظبوط ✓" if (value or "").strip() else "مش مظبوط ✗"
+
+    return "\n".join([
+        f"Groq: {mark(config.get('groq_key'))}",
+        f"Gemini: {mark(config.get('gemini_key'))}",
+        f"ElevenLabs: {mark(config.get('eleven_key'))}",
+        f"الميل: {mark(config.get('gmail_app_password'))}",
+        f"تودوري: {mark(config.get('todoery_key'))}",
+        f"تليجرام: {mark(config.get('telegram_token'))}",
+    ])
+
+
+def command_center(config=None) -> str:
+    """One panel's worth of state: device, programs, services, activity."""
+    import config as config_module
+    parts = ["حالة الجهاز:", device_status(), "", "البرامج المفتوحة:", open_apps(6)]
+    if config is not None:
+        parts += ["", "الخدمات:", ai_status(config)]
+    parts += ["", "آخر اللي عملته:"]
+    try:
+        recent = config_module.recent_activity(5)
+    except Exception:
+        recent = []
+    if recent:
+        for item in recent:
+            parts.append(f"   {item.get('at', '')}  {item.get('text', '')[:90]}")
+    else:
+        parts.append("   لسه مفيش حاجة.")
+    return "\n".join(parts)
+
+
+# ------------------------------------------------------------- self-diagnostics
+
+def diagnose(config) -> str:
+    """Check Jarvis's own parts and say what to fix, in plain words."""
+    import config as config_module
+    problems = []
+    lines = ["فحص جارفيس:"]
+
+    lines.append(f"- النسخة: {config_module.VERSION}")
+    folder = config_module.data_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        lines.append(f"- ملفاتك: {folder} (الكتابة شغالة ✓)")
+    except Exception as exc:
+        problems.append("مجلد الإعدادات مش قابل للكتابة — شغّل البرنامج من فولدر عادي.")
+        lines.append(f"- ملفاتك: {folder} (مش قادر أكتب ✗ — {exc})")
+
+    for name, path in (("الإعدادات", config_module.config_path()),
+                       ("الذاكرة", config_module.memory_path())):
+        size = path.stat().st_size if path.is_file() else 0
+        lines.append(f"- {name}: {'موجود' if size else 'لسه فاضي'} ({size} بايت)")
+
+    try:
+        log_size = config_module.log_path().stat().st_size // 1024
+        lines.append(f"- اللوج: {log_size} كيلوبايت")
+    except Exception:
+        pass
+
+    keys = ai_status(config)
+    lines.append("- الخدمات:\n" + "\n".join("    " + row for row in keys.splitlines()))
+    if not (config.get("groq_key") or "").strip() and not (config.get("gemini_key") or "").strip():
+        problems.append("مفيش مفتاح Groq ولا Gemini — من غيرهم مفيش ردود. الإعدادات ← المفاتيح.")
+    if not (config.get("eleven_key") or "").strip():
+        problems.append("مفتاح ElevenLabs فاضي — هيستخدم صوت الجهاز بدل الصوت الطبيعي.")
+
+    try:
+        import sounddevice
+        devices = sounddevice.query_devices()
+        inputs = [d for d in devices if d.get("max_input_channels", 0) > 0]
+        lines.append(f"- المايك: {len(inputs)} جهاز متاح ✓" if inputs
+                     else "- المايك: مفيش مايك متاح ✗")
+        if not inputs:
+            problems.append("مفيش مايك — الكلام بالصوت مش هيشتغل، اكتب بس.")
+    except Exception as exc:
+        lines.append(f"- المايك: مش قادر أتحقق ({str(exc)[:60]})")
+
+    try:
+        import speech
+        left = speech.remaining(config)
+        lines.append(f"- رصيد ElevenLabs الشهر ده: {left} حرف")
+        if left <= 0 and (config.get("eleven_key") or "").strip():
+            problems.append("رصيد ElevenLabs خلص — الصوت هيرجع لصوت الجهاز لحد الشهر الجاي.")
+    except Exception:
+        pass
+
+    telegram = (config.get("telegram_token") or "").strip()
+    bound = (config.get("telegram_chat_id") or "").strip()
+    if telegram:
+        lines.append(f"- تليجرام: البوت مظبوط، الشات المربوط: {bound or 'لسه مفيش'}")
+        if not bound:
+            problems.append("تليجرام مظبوط بس مفيش شات موافق عليه — الإعدادات ← تليجرام ← وافق.")
+    else:
+        lines.append("- تليجرام: مش مظبوط")
+
+    try:
+        usage = shutil.disk_usage(str(Path.home()))
+        free = usage.free / (1024 ** 3)
+        lines.append(f"- مساحة فاضية على C: {free:.1f} جيجا")
+        if free < 2:
+            problems.append("المساحة على الجهاز خلصت تقريبًا — نضّف شوية قبل أي تحديث.")
+    except Exception:
+        pass
+
+    lines.append("")
+    if problems:
+        lines.append("محتاج تظبيط:")
+        lines += [f"   • {item}" for item in problems]
+    else:
+        lines.append("كل حاجة مظبوطة ✓")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------ clipboard history
+
+def remember_clipboard(text: str, limit: int = 30) -> None:
+    import config as config_module
+    text = (text or "").strip()
+    if not text:
+        return
+    try:
+        data = config_module.load_memory()
+        items = data.get("clipboard") or []
+        if items and items[-1].get("text") == text:
+            return
+        items.append({"at": config_module._now(), "text": text[:2000]})
+        data["clipboard"] = items[-limit:]
+        config_module.save_memory(data)
+    except Exception:
+        pass
+
+
+def clipboard_history(query: str = "", limit: int = 8) -> str:
+    import config as config_module
+    data = config_module.load_memory()
+    items = [item for item in (data.get("clipboard") or []) if isinstance(item, dict)]
+    needle = (query or "").strip().lower()
+    if needle:
+        items = [item for item in items if needle in (item.get("text") or "").lower()]
+    if not items:
+        return "مفيش حاجة في تاريخ الكليبورد" + (f" فيها «{query}»." if needle else ".")
+    lines = [f"آخر {min(limit, len(items))} حاجة اتنسخت:"]
+    for index, item in enumerate(reversed(items[-limit:]), 1):
+        snippet = " ".join((item.get("text") or "").split())[:120]
+        lines.append(f"{index}. {snippet}")
+    return "\n".join(lines)

@@ -64,6 +64,12 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 - briefing()                ملخص الصباح (مواعيد + مهام)
 - spotify_play(query)       يشغّل أغنية أو قايمة على سبوتيفاي
 - write_file(path, content) يكتب ملف (للكود والتقارير)
+- write_doc(title, lines)   ملف وورد (docx) من عنوان وسطور
+- smart_search(query, folder)  بحث واحد: ملفات اللابتوب + نتايج النت مع بعض
+- open_apps()              البرامج المفتوحة دلوقتي واللي قدامه
+- command_center()         حالة الجهاز والبرامج والخدمات
+- diagnose()               فحص جارفيس نفسه وإيه اللي محتاج تظبيط
+- clipboard_history(query) يدور في اللي اتنسخ قبل كده
 
 أدوات الربط (لو مظبوطة في الإعدادات):
 - todoery_add(title, due, subs)   يضيف مهمة في تودوري (due بصيغة YYYY-MM-DD)
@@ -98,11 +104,25 @@ def _now_text() -> str:
     return stamp.replace("|", "\u060c ")
 
 
+def _activity_text(limit: int = 5) -> str:
+    try:
+        import config as config_module
+        items = config_module.recent_activity(limit)
+    except Exception:
+        items = []
+    if not items:
+        return ""
+    lines = ["", "آخر حاجة حصلت في الشغل (كمّل عليها لو السؤال عنها):"]
+    for item in items:
+        lines.append(f"- {item.get('at', '')}  {item.get('text', '')[:120]}")
+    return "\n".join(lines)
+
+
 def build_system_prompt(facts: list[str]) -> str:
     memory = ""
     if facts:
         memory = "حاجات محفوظة عن عمر:\n" + "\n".join("- " + f for f in facts[-30:])
-    return SYSTEM_TEMPLATE.format(now=_now_text(), memory=memory,
+    return SYSTEM_TEMPLATE.format(now=_now_text(), memory=memory + _activity_text(),
                                   integrations=integrations.catalogue())
 
 
@@ -152,7 +172,11 @@ class Brain:
         self.config = config
         self.confirm_cb = confirm_cb
         self.on_status = on_status or (lambda _text: None)
-        self.history: list[dict] = []
+        try:
+            import config as config_module
+            self.history: list[dict] = config_module.load_turns()[-6:]
+        except Exception:
+            self.history = []
         self.last_timings: dict = {}
 
     # ------------------------------------------------------------- provider
@@ -224,6 +248,11 @@ class Brain:
             log(f"tool {name} {args}")
             result_text, result_images = self._run_tool(name, args, toolmod, origin)
             last_tool_result = result_text
+            try:
+                import config as config_module
+                config_module.add_activity("tool", f"{name}: {str(result_text)[:120]}")
+            except Exception:
+                pass
             log(f"tool result: {result_text[:200]}")
             turns.append({"role": "model", "text": reply})
             turns.append({"role": "user", "text": "نتيجة الأداة:\n" + result_text[:3000]})
@@ -374,12 +403,22 @@ class Brain:
         return None
 
     def _remember_turn(self, question: str, answer: str) -> None:
+        try:
+            import config as config_module
+            config_module.add_activity("answer", (answer or "")[:120])
+        except Exception:
+            pass
         self.history.append({"role": "user", "text": question})
         # Never remember an empty answer: a blank assistant turn in the history
         # teaches the next request to answer with nothing as well.
         if (answer or "").strip():
             self.history.append({"role": "model", "text": answer})
         self.history = self.history[-12:]
+        try:
+            import config as config_module
+            config_module.save_turns(self.history)
+        except Exception:
+            pass
 
     def reset(self) -> None:
         self.history.clear()

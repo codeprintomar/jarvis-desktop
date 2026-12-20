@@ -15,12 +15,13 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.11"
+VERSION = "1.6.0"
 
 DEFAULTS = {
     "gemini_key": "",
     "groq_key": "",
     "ptt_enabled": True,
+    "clipboard_history": True,
     "hotkey_talk": "Ctrl+Alt",
     "provider": "auto",                       # auto | gemini | groq
     "gemini_model": "gemini-3.5-flash-lite",
@@ -252,6 +253,48 @@ def add_fact(text: str, source: str = "user") -> str:
     data["facts"] = facts[-200:]
     save_memory(data)
     return "تمام، حفظتها."
+
+
+def add_activity(kind: str, text: str) -> None:
+    """What just happened, so the next command knows the context."""
+    try:
+        data = load_memory()
+        items = data.get("activity") or []
+        items.append({"at": _now(), "kind": kind, "text": (text or "")[:200]})
+        data["activity"] = items[-15:]
+        save_memory(data)
+    except Exception:
+        pass
+
+
+def recent_activity(limit: int = 5) -> list:
+    try:
+        data = load_memory()
+        return [item for item in (data.get("activity") or [])
+                if isinstance(item, dict)][-limit:]
+    except Exception:
+        return []
+
+
+def save_turns(turns: list) -> None:
+    """Keep the last exchanges across restarts, so he can say "and that file?"."""
+    try:
+        data = load_memory()
+        data["recent_turns"] = [{"role": t.get("role", "user"),
+                                 "text": (t.get("text") or "")[:600]}
+                                for t in (turns or [])][-8:]
+        save_memory(data)
+    except Exception:
+        pass
+
+
+def load_turns() -> list:
+    try:
+        data = load_memory()
+        return [turn for turn in (data.get("recent_turns") or [])
+                if isinstance(turn, dict) and (turn.get("text") or "").strip()]
+    except Exception:
+        return []
 
 
 def search_memory(query: str, limit: int = 8) -> list[str]:

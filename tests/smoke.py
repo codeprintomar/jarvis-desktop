@@ -655,6 +655,7 @@ def test_empty_answer_is_not_remembered() -> None:
     from providers import GroqProvider
 
     engine = brainmod.Brain({})
+    engine.history.clear()                    # the tests share one memory file
     engine._remember_turn("hi", "")
     check("a blank answer is kept out of the history",
           [t["text"] for t in engine.history] == ["hi"], str(engine.history))
@@ -830,6 +831,87 @@ def test_orb_never_disappears() -> None:
         window.close()
     finally:
         config.base_dir = old_base
+
+
+def test_smart_search_and_docs() -> None:
+    """One search over the laptop and the web, and a real Word file."""
+    import assistant
+    import browsing
+    import config
+
+    temp = Path(tempfile.mkdtemp())
+    (temp / "خطة الدرس.txt").write_text("درس البلاغة يوم الأحد", encoding="utf-8")
+    (temp / "notes.md").write_text("nothing here", encoding="utf-8")
+
+    original = browsing.web_search
+    browsing.web_search = lambda query, count=5: [
+        {"title": "نتيجة على النت", "url": "https://example.com/a"}]
+    try:
+        found = assistant.smart_search("البلاغة", folder=str(temp))
+    finally:
+        browsing.web_search = original
+    check("smart search finds the local file", "خطة الدرس" in found, found[:120])
+    check("smart search also searches the web", "example.com" in found, found[:120])
+
+    docx = temp / "تقرير.docx"
+    assistant.make_docx("عنوان التقرير", ["سطر أول", "سطر تاني"], str(docx))
+    check("a word file is written", docx.is_file() and docx.stat().st_size > 500,
+          str(docx))
+    import zipfile
+    with zipfile.ZipFile(docx) as bundle:
+        names = bundle.namelist()
+        document = bundle.read("word/document.xml").decode("utf-8")
+    check("the word file is a real docx package",
+          "word/document.xml" in names and "[Content_Types].xml" in names, str(names))
+    check("the arabic text is inside the document",
+          "عنوان التقرير" in document and "سطر تاني" in document, document[:80])
+
+    check("open programs answers", isinstance(assistant.open_apps(), str))
+    center = assistant.command_center(config.Config())
+    check("the command center summarises the machine",
+          "حالة الجهاز" in center and "الخدمات" in center, center[:100])
+
+
+def test_context_carries_over() -> None:
+    """What he just did is part of the next request, even after a restart."""
+    import brain as brainmod
+    import config
+
+    config.add_activity("tool", "read_file: C:\\Users\\omar\\Desktop\\تقرير.pdf")
+    recent = config.recent_activity(3)
+    check("the activity is remembered", any("تقرير.pdf" in item.get("text", "")
+                                            for item in recent), str(recent)[:120])
+    prompt = brainmod.build_system_prompt([])
+    check("the prompt carries the recent activity", "تقرير.pdf" in prompt, prompt[-200:])
+
+    config.save_turns([{"role": "user", "text": "افتح الملف"},
+                       {"role": "model", "text": "فتحته"}])
+    turns = config.load_turns()
+    check("the conversation survives a restart",
+          [t.get("text") for t in turns] == ["افتح الملف", "فتحته"], str(turns))
+    engine = brainmod.Brain({})
+    check("a new brain starts with the last exchange",
+          any(t.get("text") == "افتح الملف" for t in engine.history), str(engine.history)[:120])
+
+
+def test_diagnostics_and_clipboard() -> None:
+    """Jarvis can check itself, and remembers what was copied."""
+    import assistant
+    import config
+
+    cfg = config.Config()
+    report = assistant.diagnose(cfg)
+    check("diagnostics names the version", config.VERSION in report, report[:80])
+    check("diagnostics says where the files live", str(config.data_dir()) in report,
+          report[:120])
+    check("diagnostics ends with a verdict",
+          ("محتاج تظبيط" in report) or ("كل حاجة مظبوطة" in report), report[-80:])
+
+    assistant.remember_clipboard("نص اتنسخ للاختبار")
+    found = assistant.clipboard_history("اتنسخ")
+    check("the clipboard history is searchable", "نص اتنسخ للاختبار" in found, found[:80])
+    check("a search that matches nothing says so",
+          "مفيش" in assistant.clipboard_history("حاجة-مش-موجودة"), "")
 
 
 def test_no_non_ascii_strftime_format() -> None:
@@ -1118,6 +1200,7 @@ def test_ui() -> None:
     check("renders the window", code == 0 and "01-main-ar.png" in shots, str(shots))
     check("renders the floating circle", "06-orb-states.png" in shots, str(shots))
     check("renders the hover card", "07-orb-card.png" in shots, str(shots))
+    check("renders the command center", "08-command-center.png" in shots, str(shots))
     from orb import MessageCard
     card = MessageCard()
     card.set_message("نص " * 200, theme.ACCENT)
@@ -1155,6 +1238,9 @@ def main() -> int:
                       ("data folder", test_settings_live_outside_the_install_folder),
                       ("gemini vision", test_gemini_vision_payload),
                       ("orb visible", test_orb_never_disappears),
+                      ("smart search", test_smart_search_and_docs),
+                      ("context", test_context_carries_over),
+                      ("diagnostics", test_diagnostics_and_clipboard),
                       ("stream edges", test_stream_edge_cases),
                       ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),

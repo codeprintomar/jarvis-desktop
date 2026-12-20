@@ -73,6 +73,19 @@ def send_icon(size: int = 40, color: str = "#ffffff") -> QIcon:
     return QIcon(pixmap)
 
 
+def grid_icon(size: int = 40, color: str = theme.TEXT) -> QIcon:
+    pixmap, painter = _canvas(size)
+    painter.setPen(QPen(QColor(color), max(1.2, size * 0.07), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    s = size
+    for row in range(2):
+        for column in range(2):
+            painter.drawRoundedRect(
+                QRectF(s * (0.18 + column * 0.34), s * (0.18 + row * 0.34),
+                       s * 0.26, s * 0.26), s * 0.06, s * 0.06)
+    painter.end()
+    return QIcon(pixmap)
+
+
 def chat_icon(size: int = 40, color: str = theme.TEXT) -> QIcon:
     pixmap, painter = _canvas(size)
     painter.setPen(QPen(QColor(color), max(1.4, size * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
