@@ -71,7 +71,34 @@ def _friendly(detail: str) -> str:
                 + f"({detail[:200]})")
     if "timed out" in low or "timeout" in low:
         return "النت بطيء أو قاطع. جرب تاني."
+    if "invalid argument" in low or "invalid_argument" in low:
+        return ("جوجل رفضت الطلب (400) — غالبًا إعداد مش مدعوم في الموديل ده. "
+                "الصور محتاجة موديل Gemini بيشوف: جرّب gemini-3.5-flash-lite أو "
+                "gemini-2.5-flash من الإعدادات.\n" + f"({detail[:200]})")
     return "حصلت مشكلة في الاتصال بالموديل: " + detail[:300]
+
+
+def _shrink_image(data: bytes, max_side: int = 1400, quality: int = 82):
+    """Screenshots are large; send a smaller JPEG so the request stays valid."""
+    try:
+        from PyQt5.QtCore import QBuffer, QIODevice, Qt
+        from PyQt5.QtGui import QImage
+        image = QImage.fromData(data)
+        if image.isNull():
+            return data, "image/png"
+        if image.width() > max_side or image.height() > max_side:
+            image = image.scaled(max_side, max_side, Qt.KeepAspectRatio,
+                                 Qt.SmoothTransformation)
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        if image.save(buffer, "JPEG", quality):
+            shrunk = bytes(buffer.data())
+            buffer.close()
+            if shrunk:
+                return shrunk, "image/jpeg"
+    except Exception:
+        pass
+    return data, "image/png"
 
 
 def _open(request, timeout=60):
@@ -294,14 +321,25 @@ class GroqProvider:
 # ------------------------------------------------------------------ gemini
 
 class GeminiProvider:
+    """Gemini, for the screen, PDFs and anything with a picture.
+
+    Two hard-won rules are baked in here:
+      * never send generationConfig.thinkingConfig with a budget of 0 - Gemini 3.x
+        rejects it with 400 INVALID_ARGUMENT ("Request contains an invalid
+        argument"), which is exactly what broke "بص على الشاشة";
+      * screenshots are big, so they are shrunk and sent as JPEG before base64.
+    """
+
     name = "Gemini"
     sees_images = True
+    VISION_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
 
     def __init__(self, key: str, model: str, base: str = GEMINI_BASE) -> None:
         self.key = key
         self.model = model
         self.base = base.rstrip("/")
 
+    # -- payload
     def _contents(self, turns: list, images: list) -> list:
         contents = []
         for turn in turns:
@@ -312,70 +350,51 @@ class GeminiProvider:
             contents.append({"role": role, "parts": [{"text": text}]})
         if images:
             parts = [{"text": "(دي صورة الشاشة أو الملف الحالي)"}]
-            for png in images[:4]:
-                parts.append({"inline_data": {"mime_type": "image/png",
-                                              "data": base64.b64encode(png).decode("ascii")}})
+            for raw in images[:3]:
+                data, mime = _shrink_image(raw)
+                parts.append({"inline_data": {"mime_type": mime,
+                                              "data": base64.b64encode(data).decode("ascii")}})
             contents.append({"role": "user", "parts": parts})
         return contents
 
-    def complete(self, system: str, turns: list, images: list) -> dict:
-        """One non-streaming call, for when the stream came back empty."""
-        url = f"{self.base}/{self.model}:generateContent?key={self.key}"
-        payload = {
-            "system_instruction": {"parts": [{"text": system}]},
-            "contents": self._contents(turns, images),
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1500},
-        }
-        request = urllib.request.Request(
-            url, data=json.dumps(payload).encode("utf-8"), method="POST",
-            headers={"Content-Type": "application/json",
-                     "User-Agent": "jarvis-desktop/1.5"})
-        started = time.time()
-        with _open(request, timeout=60) as response:
-            data = json.loads(response.read().decode("utf-8", "replace"))
-        text = ""
-        finish = ""
-        for candidate in data.get("candidates") or []:
-            finish = str(candidate.get("finishReason") or finish)
-            for part in (candidate.get("content") or {}).get("parts") or []:
-                text += part.get("text") or ""
-        log(f"{self.name} (plain): model={self.model} chars={len(text)} "
-            f"finish={finish or '-'}")
-        return {"text": text, "model": self.model, "finish_reason": finish,
-                "usage": data.get("usageMetadata") or {},
-                "ttft_ms": int((time.time() - started) * 1000),
-                "total_ms": int((time.time() - started) * 1000)}
+    @staticmethod
+    def _generation_config() -> dict:
+        # No thinkingConfig: gemini-3.x refuses thinkingBudget=0 and the default
+        # behaviour is fine. A generous cap leaves room for a detailed answer.
+        return {"temperature": 0.35, "maxOutputTokens": 2000}
 
-    def stream(self, system: str, turns: list, images: list, on_delta=None,
-               allow_thinking: bool = True) -> dict:
-        url = (f"{self.base}/{self.model}:streamGenerateContent?alt=sse&key={self.key}")
+    @staticmethod
+    def _shape(turns: list, images: list, config: dict) -> str:
+        sizes = ",".join(str(max(1, len(image) // 1024)) for image in images) or "-"
+        return (f"turns={len(turns)} images={len(images)} image_kb={sizes} "
+                f"config_keys={sorted(config)}")
+
+    # -- one request
+    def _stream_once(self, model: str, system: str, turns: list, images: list,
+                     on_delta=None) -> dict:
+        config = self._generation_config()
         payload = {
             "system_instruction": {"parts": [{"text": system}]},
             "contents": self._contents(turns, images),
-            # Newer Gemini models think first and that thinking is paid for out of
-            # maxOutputTokens, so keep a low budget and room to answer.
-            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1500},
+            "generationConfig": config,
         }
-        if allow_thinking and ("2.5" in self.model or "gemini-3" in self.model):
-            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        url = f"{self.base}/{model}:streamGenerateContent?alt=sse&key={self.key}"
         request = urllib.request.Request(
             url, data=json.dumps(payload).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "Accept": "text/event-stream",
-                     "User-Agent": "jarvis-desktop/1.2"})
+                     "User-Agent": "jarvis-desktop/1.5"})
         started = time.time()
         first = None
         pieces = []
         finish = ""
         usage = {}
         tail = ""
-        chunks = 0
         try:
             with _open(request, timeout=20) as response:
                 for raw in response:
                     line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue
-                    chunks += 1
                     tail = line[:400]
                     if not line.startswith("data:"):
                         continue
@@ -400,35 +419,81 @@ class GeminiProvider:
                             pieces.append(text)
                             if on_delta:
                                 on_delta(text)
-        except urllib.error.HTTPError as exc:
-            detail = _error_body(exc)
-            if exc.code == 400 and "thinkingConfig" in detail and payload["generationConfig"].pop("thinkingConfig", None):
-                log("Gemini does not know thinkingConfig for this model; retrying plain")
-                return self.stream(system, turns, images, on_delta, allow_thinking=False)
-            log(f"Gemini HTTP {exc.code}: {detail}")
-            raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"),
-                             classify(f"HTTP {exc.code}: {detail}"))
         except socket.timeout as exc:
             if not pieces:
-                log(f"Gemini stream stalled before any text: {exc}")
                 raise BrainError("الاتصال بالموديل وقف قبل ما يرد.", "network")
             log(f"Gemini stream stalled after {len(''.join(pieces))} characters; keeping them")
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise BrainError(_friendly(str(exc)), classify(str(exc)))
         total = time.time()
         text = "".join(pieces)
-        log(f"{self.name}: model={self.model} chars={len(text)} finish={finish or '-'} "
+        log(f"{self.name}: model={model} chars={len(text)} finish={finish or '-'} "
             f"prompt_tokens={usage.get('promptTokenCount', '-')} "
             f"completion_tokens={usage.get('candidatesTokenCount', '-')} "
             f"ttft_ms={int(((first or total) - started) * 1000)}")
         if not text.strip():
             log(f"{self.name}: EMPTY reply (finish={finish or '-'}, tail: {tail})")
-        return {"text": text,
-                "model": self.model,
-                "finish_reason": finish,
-                "usage": usage,
+        return {"text": text, "model": model, "finish_reason": finish, "usage": usage,
                 "ttft_ms": int(((first or total) - started) * 1000),
                 "total_ms": int((total - started) * 1000)}
+
+    def stream(self, system: str, turns: list, images: list, on_delta=None) -> dict:
+        models = [self.model]
+        if images:
+            models += [name for name in self.VISION_FALLBACKS if name != self.model]
+        last_detail = ""
+        for model in models:
+            try:
+                return self._stream_once(model, system, turns, images, on_delta)
+            except urllib.error.HTTPError as exc:
+                detail = _error_body(exc)
+                last_detail = f"HTTP {exc.code}: {detail}"
+                log(f"Gemini {model} {last_detail} | "
+                    f"{self._shape(turns, images, self._generation_config())}")
+                if exc.code not in (400, 404):
+                    raise BrainError(_friendly(last_detail), classify(last_detail))
+                continue                        # a different model may accept it
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise BrainError(_friendly(str(exc)), classify(str(exc)))
+        raise BrainError(_friendly(last_detail or "Gemini rejected the request"),
+                         classify(last_detail))
+
+    def complete(self, system: str, turns: list, images: list) -> dict:
+        """One non-streaming call, for when the stream came back empty."""
+        models = [self.model]
+        if images:
+            models += [name for name in self.VISION_FALLBACKS if name != self.model]
+        last_detail = ""
+        for model in models:
+            payload = {
+                "system_instruction": {"parts": [{"text": system}]},
+                "contents": self._contents(turns, images),
+                "generationConfig": self._generation_config(),
+            }
+            url = f"{self.base}/{model}:generateContent?key={self.key}"
+            request = urllib.request.Request(
+                url, data=json.dumps(payload).encode("utf-8"), method="POST",
+                headers={"Content-Type": "application/json",
+                         "User-Agent": "jarvis-desktop/1.5"})
+            started = time.time()
+            try:
+                with _open(request, timeout=60) as response:
+                    data = json.loads(response.read().decode("utf-8", "replace"))
+            except urllib.error.HTTPError as exc:
+                last_detail = f"HTTP {exc.code}: {_error_body(exc)}"
+                log(f"Gemini (plain) {model} {last_detail}")
+                continue
+            text = ""
+            finish = ""
+            for candidate in data.get("candidates") or []:
+                finish = str(candidate.get("finishReason") or finish)
+                for part in (candidate.get("content") or {}).get("parts") or []:
+                    text += part.get("text") or ""
+            log(f"{self.name} (plain): model={model} chars={len(text)} finish={finish or '-'}")
+            return {"text": text, "model": model, "finish_reason": finish,
+                    "usage": data.get("usageMetadata") or {},
+                    "ttft_ms": int((time.time() - started) * 1000),
+                    "total_ms": int((time.time() - started) * 1000)}
+        raise BrainError(_friendly(last_detail or "Gemini rejected the request"),
+                         classify(last_detail))
 
 
 # ------------------------------------------------------------------ picking

@@ -713,6 +713,123 @@ def test_settings_live_outside_the_install_folder() -> None:
             os.environ["JARVIS_DATA_DIR"] = old_env
 
 
+def test_gemini_vision_payload() -> None:
+    """The screen request must be a shape Gemini accepts.
+
+    thinkingConfig with thinkingBudget 0 made gemini-3.x answer 400
+    INVALID_ARGUMENT; the screenshot also has to arrive as a small JPEG.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            model = self.path.split("/")[-1].split(":")[0]
+            seen.setdefault("models", []).append(model)
+            if model == "bad-model":
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"code":400,"message":'
+                                 b'"Request contains an invalid argument."}}')
+                return
+            seen["body"] = body
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(('data: {"candidates":[{"content":{"parts":'
+                              '[{"text":"\u0634\u0627\u064a\u0641 '
+                              '\u0627\u0644\u0634\u0627\u0634\u0629"}]},'
+                              '"finishReason":"STOP"}]}\n\n').encode("utf-8"))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    from PyQt5.QtGui import QImage
+    image = QImage(900, 600, QImage.Format_RGB32)
+    image.fill(0x223344)
+    buffer = Path(tempfile.mkdtemp()) / "screen.png"
+    image.save(str(buffer))
+    png = buffer.read_bytes()
+
+    from providers import GeminiProvider
+    provider = GeminiProvider("k", "bad-model", base=url)
+    answer = provider.stream("sys", [{"role": "user", "text": "بص على الشاشة"}], [png])
+    server.shutdown()
+
+    check("a rejected vision model falls through to another one",
+          answer["text"].strip() != "" and answer["model"] != "bad-model", str(answer["model"]))
+    body = seen.get("body") or {}
+    config = body.get("generationConfig") or {}
+    check("no thinkingConfig is sent", "thinkingConfig" not in config, str(sorted(config)))
+    parts = (body.get("contents") or [{}])[-1].get("parts") or []
+    inline = [part["inline_data"] for part in parts if "inline_data" in part]
+    check("the screenshot is attached as inline data", len(inline) == 1, str(len(inline)))
+    check("the screenshot goes as a small jpeg", inline and inline[0]["mime_type"] == "image/jpeg",
+          inline[0]["mime_type"] if inline else "none")
+    if inline:
+        import base64 as b64
+        raw = b64.b64decode(inline[0]["data"])
+        sent = QImage.fromData(raw)
+        check("the image is shrunk before sending",
+              (not sent.isNull()) and max(sent.width(), sent.height()) <= 1400,
+              f"{sent.width()}x{sent.height()} from {len(raw)} bytes")
+
+
+def test_orb_never_disappears() -> None:
+    """The circle stays on screen: every state, after close, after minimise."""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QApplication
+    import config
+    import ui
+
+    app = QApplication.instance() or QApplication([])
+    old_base = config.base_dir
+    temp = Path(tempfile.mkdtemp())
+    config.base_dir = lambda: temp
+    try:
+        cfg = config.Config()
+        window = ui.MainWindow(cfg, headless=True, welcome=False)
+        window._setup_orb()
+        window.show()
+        app.processEvents()
+        check("the circle is there at start", window.orb is not None and window.orb.isVisible())
+        for state in ("idle", "listening", "thinking", "speaking", "error"):
+            window.set_state(state)
+            app.processEvents()
+            check(f"the circle is visible while {state}", window.orb.isVisible())
+        window.close()
+        app.processEvents()
+        window._ensure_orb()
+        check("the circle survives closing the window", window.orb.isVisible())
+        window.setWindowState(Qt.WindowMinimized)
+        app.processEvents()
+        window._ensure_orb()
+        check("the circle survives minimising", window.orb.isVisible())
+        window.toggle_orb(False)
+        check("hiding it for this session works", not window.orb.isVisible())
+        window._ensure_orb()
+        check("a session hide stays hidden until the next start",
+              not window.orb.isVisible())
+        check("the setting itself was not changed", cfg.get("orb_visible") is True)
+        window.toggle_orb(True)
+        check("the tray can bring it back", window.orb.isVisible())
+        window.orb.hide()
+        window.close()
+    finally:
+        config.base_dir = old_base
+
+
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -1007,6 +1124,8 @@ def main() -> int:
                       ("rate limit", test_rate_limit_falls_through),
                       ("provider chain", test_chain_reaches_the_other_provider),
                       ("data folder", test_settings_live_outside_the_install_folder),
+                      ("gemini vision", test_gemini_vision_payload),
+                      ("orb visible", test_orb_never_disappears),
                       ("stream edges", test_stream_edge_cases),
                       ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),

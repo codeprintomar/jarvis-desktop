@@ -247,6 +247,8 @@ class Bubble(QFrame):
             layout.addWidget(self._time, 0,
                              Qt.AlignLeft if kind != "user" else Qt.AlignRight)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Minimum)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("دوس على الرسالة تشوفها كاملة")
         self._resize_to_text()
 
     def _resize_to_text(self) -> None:
@@ -257,6 +259,11 @@ class Bubble(QFrame):
                                      self._raw or " ").width()
         self._label.setFixedWidth(max(90, min(380, width + 34)))
 
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._raw.strip():
+            BubbleDetail(self._raw, self).exec_()
+        super().mouseReleaseEvent(event)
+
     def set_text(self, text: str) -> None:
         """The one method the streaming code needs: replace the visible text."""
         self._raw = text or ""
@@ -266,6 +273,34 @@ class Bubble(QFrame):
         self._label.setText(self._raw)
         self._resize_to_text()
         self.updateGeometry()
+
+
+class BubbleDetail(QDialog):
+    """The whole answer, readable, when the bubble is too small for it."""
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("الرسالة كاملة")
+        self.setStyleSheet(theme.QSS)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(620, 560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 14)
+        layout.setSpacing(10)
+        viewer = QTextBrowser()
+        viewer.setPlainText(text)
+        viewer.setLayoutDirection(Qt.RightToLeft if has_arabic(text) else Qt.LeftToRight)
+        layout.addWidget(viewer, 1)
+        buttons = QHBoxLayout()
+        copy = QPushButton("انسخ النص")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        close = QPushButton("تمام")
+        close.setObjectName("Primary")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(copy)
+        buttons.addStretch(1)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
 
 
 class ChatArea(QScrollArea):
@@ -783,6 +818,7 @@ class MainWindow(QWidget):
         self._ptt_cancelled = False
         self._tray = None
         self._watch = None
+        self._orb_hidden_session = False
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
@@ -1012,7 +1048,7 @@ class MainWindow(QWidget):
         self.orb_action = QAction("الدائرة العائمة", self)
         self.orb_action.setCheckable(True)
         self.orb_action.setChecked(bool(self.cfg.get("orb_visible")))
-        self.orb_action.toggled.connect(self.toggle_orb)
+        self.orb_action.toggled.connect(lambda checked: self.toggle_orb(checked))
         quit_action = QAction("خروج", self)
         quit_action.triggered.connect(self.quit_app)
         for action in (show_action, talk_action, screen_action, settings_action):
@@ -1145,23 +1181,44 @@ class MainWindow(QWidget):
         self.orb.screen_requested.connect(self.ask_screen)
         self.orb.settings_requested.connect(self.open_settings)
         self.orb.quit_requested.connect(self.quit_app)
-        if self.cfg.get("orb_visible"):
+        self.orb.show()
+        self.orb.raise_()
+        # Qt.Tool windows can be dropped by the window manager; check now and then
+        # so the circle never quietly disappears on him.
+        self._orb_guard = QTimer(self)
+        self._orb_guard.timeout.connect(self._ensure_orb)
+        self._orb_guard.start(5000)
+
+    def _ensure_orb(self) -> None:
+        if self.orb is None or self._orb_hidden_session:
+            return
+        if not self.orb.isVisible():
             self.orb.show()
+            self.orb.raise_()
 
     def set_state(self, state: str) -> None:
         self._paint_state(state)
         if self.orb is not None:
             self.orb.set_state(state)
-            if state != "idle" and not self.orb.isVisible() and self.cfg.get("orb_visible"):
+            if not self.orb.isVisible() and not self._orb_hidden_session:
                 self.orb.show()
         if self._tray is not None:
             self._tray.setToolTip("Jarvis — " + STATE_LABELS.get(state, state))
 
-    def toggle_orb(self, visible: bool) -> None:
-        self.cfg.set("orb_visible", bool(visible))
-        self.cfg.save()
+    def toggle_orb(self, visible: bool, persist: bool = False) -> None:
+        """Show or hide the circle.
+
+        From the tray menu this is a "not now" for this session only, so it comes
+        back on the next start. From the settings window it is remembered.
+        """
+        self._orb_hidden_session = not visible
+        if persist:
+            self.cfg.set("orb_visible", bool(visible))
+            self.cfg.save()
         if self.orb is not None:
             self.orb.setVisible(bool(visible))
+            if visible:
+                self.orb.raise_()
 
     # ------------------------------------------------------------------- chat
     def _tell_orb(self, text: str) -> None:
@@ -1385,7 +1442,7 @@ class MainWindow(QWidget):
             except Exception as exc:
                 log(f"autostart failed: {exc}")
             self.set_status(self._ready_text())
-            self.toggle_orb(bool(self.cfg.get("orb_visible")))
+            self.toggle_orb(bool(self.cfg.get("orb_visible")), persist=True)
             self._start_telegram()
             if getattr(self, "orb_action", None) is not None:
                 self.orb_action.setChecked(bool(self.cfg.get("orb_visible")))
@@ -1442,7 +1499,13 @@ class MainWindow(QWidget):
                 pass
         QApplication.quit()
 
+    def changeEvent(self, event) -> None:     # minimising must not take the circle
+        if event.type() == QEvent.WindowStateChange:
+            self._ensure_orb()
+        super().changeEvent(event)
+
     def closeEvent(self, event) -> None:      # closing hides to the tray
+        self._ensure_orb()
         self.cfg.set("window_x", self.x())
         self.cfg.set("window_y", self.y())
         self.cfg.save()
