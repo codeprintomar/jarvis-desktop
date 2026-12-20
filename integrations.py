@@ -482,18 +482,6 @@ def search_in_files_tool(args, config) -> str:
     return assistant.search_in_files(str(args.get("folder") or ""), str(args.get("text") or ""))
 
 
-@tool("diagnose", "diagnose()", "يفحص جارفيس نفسه ويقول إيه اللي محتاج تظبيط")
-def diagnose_tool(args, config) -> str:
-    import assistant
-    return assistant.diagnose(config)
-
-
-@tool("clipboard_history", "clipboard_history(query)", "يدور في اللي اتنسخ قبل كده")
-def clipboard_history_tool(args, config) -> str:
-    import assistant
-    return assistant.clipboard_history(str(args.get("query") or ""))
-
-
 @tool("smart_search", "smart_search(query, folder)", "بحث واحد في اللابتوب والنت مع بعض")
 def smart_search_tool(args, config) -> str:
     import assistant

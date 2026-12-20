@@ -481,14 +481,11 @@ class CommandCenter(QDialog):
             layout.addWidget(viewer)
 
         buttons = QHBoxLayout()
-        check_button = QPushButton("افحص جارفيس")
-        check_button.clicked.connect(self.run_diagnostics)
         refresh = QPushButton("تحديث الآن")
         refresh.clicked.connect(self.refresh)
         close = QPushButton("تمام")
         close.setObjectName("Primary")
         close.clicked.connect(self.accept)
-        buttons.addWidget(check_button)
         buttons.addWidget(refresh)
         buttons.addStretch(1)
         buttons.addWidget(close)
@@ -498,19 +495,6 @@ class CommandCenter(QDialog):
         self._timer.timeout.connect(self.refresh)
         self._timer.start(3000)
         self.refresh()
-
-    def run_diagnostics(self) -> None:
-        import assistant
-        try:
-            report = assistant.diagnose(self.cfg)
-        except Exception as exc:
-            report = f"الفحص نفسه فشل: {exc}"
-        box = QMessageBox(self)
-        box.setWindowTitle("فحص جارفيس")
-        box.setText("نتيجة الفحص")
-        box.setDetailedText(report)
-        box.setInformativeText(report.split("\n")[-1][:200])
-        box.exec_()
 
     def refresh(self) -> None:
         import assistant
@@ -994,7 +978,6 @@ class MainWindow(QWidget):
             self._setup_orb()
             self._start_telegram()
             self._start_watch()
-            self._start_clipboard()
             QTimer.singleShot(1500, self._maybe_briefing)
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
@@ -1254,30 +1237,6 @@ class MainWindow(QWidget):
                 self._ptt = None
 
     # -------------------------------------------------------------------- orb
-    def _start_clipboard(self) -> None:
-        """Keep a searchable history of what he copies."""
-        if not self.cfg.get("clipboard_history", True):
-            return
-        self._clip_last = ""
-        self._clip_timer = QTimer(self)
-        self._clip_timer.timeout.connect(self._read_clipboard)
-        self._clip_timer.start(2000)
-
-    def _read_clipboard(self) -> None:
-        try:
-            text = QApplication.clipboard().text() or ""
-        except Exception:
-            return
-        text = text.strip()
-        if not text or text == self._clip_last:
-            return
-        self._clip_last = text
-        try:
-            import assistant
-            assistant.remember_clipboard(text)
-        except Exception as exc:
-            log(f"clipboard history failed: {exc}")
-
     def _start_watch(self) -> None:
         if self.headless or self._watch is not None:
             return

@@ -68,8 +68,6 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 - smart_search(query, folder)  بحث واحد: ملفات اللابتوب + نتايج النت مع بعض
 - open_apps()              البرامج المفتوحة دلوقتي واللي قدامه
 - command_center()         حالة الجهاز والبرامج والخدمات
-- diagnose()               فحص جارفيس نفسه وإيه اللي محتاج تظبيط
-- clipboard_history(query) يدور في اللي اتنسخ قبل كده
 
 أدوات الربط (لو مظبوطة في الإعدادات):
 - todoery_add(title, due, subs)   يضيف مهمة في تودوري (due بصيغة YYYY-MM-DD)

@@ -21,7 +21,6 @@ DEFAULTS = {
     "gemini_key": "",
     "groq_key": "",
     "ptt_enabled": True,
-    "clipboard_history": True,
     "hotkey_talk": "Ctrl+Alt",
     "provider": "auto",                       # auto | gemini | groq
     "gemini_model": "gemini-3.5-flash-lite",

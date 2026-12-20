@@ -894,26 +894,6 @@ def test_context_carries_over() -> None:
           any(t.get("text") == "افتح الملف" for t in engine.history), str(engine.history)[:120])
 
 
-def test_diagnostics_and_clipboard() -> None:
-    """Jarvis can check itself, and remembers what was copied."""
-    import assistant
-    import config
-
-    cfg = config.Config()
-    report = assistant.diagnose(cfg)
-    check("diagnostics names the version", config.VERSION in report, report[:80])
-    check("diagnostics says where the files live", str(config.data_dir()) in report,
-          report[:120])
-    check("diagnostics ends with a verdict",
-          ("محتاج تظبيط" in report) or ("كل حاجة مظبوطة" in report), report[-80:])
-
-    assistant.remember_clipboard("نص اتنسخ للاختبار")
-    found = assistant.clipboard_history("اتنسخ")
-    check("the clipboard history is searchable", "نص اتنسخ للاختبار" in found, found[:80])
-    check("a search that matches nothing says so",
-          "مفيش" in assistant.clipboard_history("حاجة-مش-موجودة"), "")
-
-
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -1240,7 +1220,6 @@ def main() -> int:
                       ("orb visible", test_orb_never_disappears),
                       ("smart search", test_smart_search_and_docs),
                       ("context", test_context_carries_over),
-                      ("diagnostics", test_diagnostics_and_clipboard),
                       ("stream edges", test_stream_edge_cases),
                       ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),
