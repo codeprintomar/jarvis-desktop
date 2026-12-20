@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import (QEvent, QPoint, QSize, Qt, QThread, QTimer, QUrl,
+from PyQt5.QtCore import (QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUrl,
                           pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QComboBox, QDialog,
@@ -1279,7 +1279,8 @@ class MainWindow(QWidget):
             return f"حصلت مشكلة: {exc}"
 
     def _setup_orb(self) -> None:
-        self.orb = StatusOrb(self.cfg, self)
+        # No parent: a child of the window is hidden whenever the window hides.
+        self.orb = StatusOrb(self.cfg, None)
         self.orb.clicked.connect(self.show_window)
         self.orb.talk_requested.connect(self.start_listening)
         self.orb.screen_requested.connect(self.ask_screen)
@@ -1694,6 +1695,32 @@ def render_screens(outdir: str) -> int:
         orb.hide()
     painter.end()
     canvas.save(str(target / "06-orb-states.png"))
+
+    # the hover card that appears beside the circle
+    from orb import MessageCard
+    card = MessageCard()
+    sample = ("تمام يا عمر — الملف 12 صفحة، وفيه إن مبيعات ديسمبر زادت 18% عن نوفمبر. "
+              "أهم ٣ نقاط: أول حاجة كذا، وتاني حاجة كذا، وتالت حاجة كذا. "
+              "لو عايز التفاصيل الكاملة دوس على الرسالة في الشات.")
+    card.set_message(sample, theme.ACCENT)
+    card.place_beside(QRect(560, 300, 96, 96), QRect(500, 0, 1200, 800))
+    hover_orb = StatusOrb(cfg)
+    hover_orb.set_state("idle")
+    orb_shot = QPixmap(hover_orb.size())
+    orb_shot.fill(Qt.transparent)
+    hover_orb.render(orb_shot)
+    hover_orb.hide()
+    margin = 20
+    wide = QPixmap(card.width() + hover_orb.width() + margin * 3,
+                   max(card.height(), hover_orb.height()) + margin * 2)
+    wide.fill(QColor(theme.BG))
+    wide_painter = QPainter(wide)
+    wide_painter.drawPixmap(margin,
+                            (wide.height() - hover_orb.height()) // 2, orb_shot)
+    card.render(wide_painter, QPoint(margin + hover_orb.width() + 6,
+                                     (wide.height() - card.height()) // 2))
+    wide_painter.end()
+    wide.save(str(target / "07-orb-card.png"))
 
     window.close()
     return 0

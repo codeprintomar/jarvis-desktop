@@ -804,6 +804,8 @@ def test_orb_never_disappears() -> None:
         window.show()
         app.processEvents()
         check("the circle is there at start", window.orb is not None and window.orb.isVisible())
+        check("the circle is not a child of the window (it cannot hide with it)",
+              window.orb.parent() is None, str(window.orb.parent()))
         for state in ("idle", "listening", "thinking", "speaking", "error"):
             window.set_state(state)
             app.processEvents()
@@ -1115,6 +1117,13 @@ def test_ui() -> None:
           f"{loaded} {theme.FONT}")
     check("renders the window", code == 0 and "01-main-ar.png" in shots, str(shots))
     check("renders the floating circle", "06-orb-states.png" in shots, str(shots))
+    check("renders the hover card", "07-orb-card.png" in shots, str(shots))
+    from orb import MessageCard
+    card = MessageCard()
+    card.set_message("نص " * 200, theme.ACCENT)
+    check("the hover card stays compact",
+          card.width() <= 320 and card.height() <= 180,
+          f"{card.width()}x{card.height()}")
     for name in shots:
         path = out / name
         size = path.stat().st_size

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import math
 
-from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
-from PyQt5.QtWidgets import QAction, QMenu, QToolTip, QWidget
+from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF,
+                         QRadialGradient)
+from PyQt5.QtWidgets import (QAction, QFrame, QMenu, QTextBrowser, QVBoxLayout,
+                             QWidget)
 
 import theme
 
@@ -30,6 +32,116 @@ STATE_LABELS = {
     "speaking": "بيرد",
     "error": "فيه مشكلة",
 }
+
+
+class MessageCard(QWidget):
+    """A small readable card beside the circle: the last message, nothing else.
+
+    It is its own always-on-top window (a tooltip this size was the ugly grey box
+    he saw), it never covers the circle, and it follows it when it is dragged.
+    """
+
+    POINTER = 9
+    RADIUS = 14
+    MAX_W = 300
+    MAX_H = 180
+
+    def __init__(self) -> None:
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self._accent = QColor(theme.ACCENT)
+        self._side = "right"                 # which edge carries the pointer
+        self.viewer = QTextBrowser(self)
+        self.viewer.setFrameShape(QFrame.NoFrame)
+        self.viewer.setStyleSheet(
+            f"QTextBrowser {{ background: transparent; border: none; color: {theme.TEXT}; "
+            f"font-family: '{theme.FONT}', 'Segoe UI', sans-serif; font-size: 12px; }}")
+        self.viewer.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.viewer.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    # -- content
+    def set_message(self, text: str, accent: str) -> None:
+        self._accent = QColor(accent)
+        self.viewer.setPlainText(text or "")
+        document = self.viewer.document()
+        document.setDocumentMargin(0)
+        # Lay out at the biggest size first, so the wrap width is final, then
+        # shrink the card to the text instead of leaving a tall empty box.
+        self.setFixedSize(self.MAX_W + self.POINTER, self.MAX_H)
+        self.viewer.setGeometry(self._text_rect())
+        document.setTextWidth(self.viewer.width())
+        wanted = int(document.size().height()) + 24
+        height = max(64, min(self.MAX_H, wanted))
+        self.setFixedSize(self.MAX_W + self.POINTER, height)
+        self.viewer.setGeometry(self._text_rect())
+        self.update()
+
+    def _text_rect(self):
+        left = 12 if self._side == "right" else self.POINTER + 12
+        right = self.POINTER + 12 if self._side == "right" else 12
+        return QRect(left, 12, self.width() - left - right, self.height() - 24)
+
+    # -- painting
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        body = QRectF(self.rect())
+        if self._side == "right":
+            body.setRight(self.width() - self.POINTER)
+        else:
+            body.setLeft(self.POINTER)
+        path = QPainterPath()
+        path.addRoundedRect(body, self.RADIUS, self.RADIUS)
+        painter.fillPath(path, QColor(theme.PANEL))
+        painter.setPen(QPen(QColor(theme.BORDER), 1))
+        painter.drawPath(path)
+
+        middle = body.center().y()
+        pointer = QPolygonF()
+        if self._side == "right":
+            pointer << QPointF(body.right() - 1, middle - 7)
+            pointer << QPointF(self.width() - 1, middle)
+            pointer << QPointF(body.right() - 1, middle + 7)
+        else:
+            pointer << QPointF(body.left() + 1, middle - 7)
+            pointer << QPointF(0, middle)
+            pointer << QPointF(body.left() + 1, middle + 7)
+        painter.setPen(QPen(QColor(theme.BORDER), 1))
+        painter.setBrush(QColor(theme.PANEL))
+        painter.drawPolygon(pointer)
+
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._accent)
+        if self._side == "right":
+            painter.drawRoundedRect(QRectF(body.right() - 5, body.top() + 14, 3,
+                                           max(10.0, body.height() - 28)), 1.5, 1.5)
+        else:
+            painter.drawRoundedRect(QRectF(body.left() + 2, body.top() + 14, 3,
+                                           max(10.0, body.height() - 28)), 1.5, 1.5)
+        painter.end()
+
+    # -- placement
+    def place_beside(self, orb_rect, screen_rect) -> None:
+        gap = 6
+        x = orb_rect.left() - self.width() - gap
+        self._side = "right"
+        if x < screen_rect.left() + 4:
+            x = orb_rect.right() + gap
+            self._side = "left"
+        y = orb_rect.center().y() - self.height() // 2
+        y = max(screen_rect.top() + 6, min(y, screen_rect.bottom() - self.height() - 6))
+        self.viewer.setGeometry(self._text_rect())
+        self.move(x, y)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.hide()
+        super().leaveEvent(event)
 
 
 class StatusOrb(QWidget):
@@ -62,6 +174,7 @@ class StatusOrb(QWidget):
         # Hovering shows the last thing that was said, after a short pause so it
         # never flashes while the circle is being dragged.
         self._last_message = ""
+        self._card = None
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.timeout.connect(self._show_last_message)
@@ -79,7 +192,27 @@ class StatusOrb(QWidget):
             return
         if not self.underMouse():
             return
-        QToolTip.showText(self.mapToGlobal(QPoint(0, -8)), self._last_message, self)
+        if self._card is None:
+            self._card = MessageCard()
+        self._card.set_message(self._last_message,
+                               STATE_COLORS.get(self.state, theme.ACCENT))
+        self._card.place_beside(self.frameGeometry(), self._screen_rect())
+        self._card.show()
+        self._card.raise_()
+
+    def _hide_card(self) -> None:
+        if self._card is not None:
+            self._card.hide()
+
+    def _screen_rect(self):
+        try:
+            screen = self.screen()
+            if screen is not None:
+                return screen.availableGeometry()
+        except Exception:
+            pass
+        from PyQt5.QtWidgets import QApplication
+        return QApplication.primaryScreen().availableGeometry()
 
     def enterEvent(self, event) -> None:
         if self.state != "listening" and self._last_message:
@@ -88,8 +221,13 @@ class StatusOrb(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover_timer.stop()
-        QToolTip.hideText()
+        self._hide_card()
         super().leaveEvent(event)
+
+    def moveEvent(self, event) -> None:
+        if self._card is not None and self._card.isVisible():
+            self._card.place_beside(self.frameGeometry(), self._screen_rect())
+        super().moveEvent(event)
 
     # ------------------------------------------------------------------ state
     def set_state(self, state: str) -> None:
@@ -99,7 +237,7 @@ class StatusOrb(QWidget):
         self.setToolTip("جارفيس — " + STATE_LABELS[state])
         if state == "listening":
             self._hover_timer.stop()
-            QToolTip.hideText()
+            self._hide_card()
         self.update()
 
     def _tick(self) -> None:
