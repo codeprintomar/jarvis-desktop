@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 DEFAULTS = {
     "gemini_key": "",

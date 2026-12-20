@@ -17,7 +17,7 @@ from PyQt5.QtCore import (QEvent, QPoint, QRect, QSize, Qt, QThread, QTimer, QUr
                           pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QComboBox, QDialog,
-                              QFileDialog,
+                              QFileDialog, QStackedWidget,
                              QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                              QMessageBox, QPushButton, QScrollArea, QSizePolicy,
                              QSystemTrayIcon, QTextBrowser, QVBoxLayout, QWidget)
@@ -244,6 +244,7 @@ class Bubble(QFrame):
         layout.setSpacing(3)
         layout.addWidget(self._label)
         if kind != "tool":
+            self._time.setVisible(bool(self._raw.strip()))
             layout.addWidget(self._time, 0,
                              Qt.AlignLeft if kind != "user" else Qt.AlignRight)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Minimum)
@@ -267,6 +268,8 @@ class Bubble(QFrame):
     def set_text(self, text: str) -> None:
         """The one method the streaming code needs: replace the visible text."""
         self._raw = text or ""
+        if getattr(self, "_time", None) is not None:
+            self._time.setVisible(bool(self._raw.strip()))
         rtl = has_arabic(self._raw)
         self._label.setLayoutDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
         self._label.setAlignment((Qt.AlignRight if rtl else Qt.AlignLeft) | Qt.AlignTop)
@@ -345,6 +348,8 @@ class ChatArea(QScrollArea):
             item = self._layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()              # deleteLater is deferred; hide now
+                widget.setParent(None)
                 widget.deleteLater()
 
     def scroll_bottom(self) -> None:
@@ -439,85 +444,10 @@ class PairDialog(QDialog):
         layout.addLayout(buttons)
 
 
-class CommandCenter(QDialog):
-    """One panel: the machine, the programs, the services, the recent work."""
-
-    def __init__(self, cfg: Config, parent=None) -> None:
-        super().__init__(parent)
-        self.cfg = cfg
-        self.setWindowTitle("لوحة التحكم — Jarvis")
-        self.setStyleSheet(theme.QSS)
-        self.setLayoutDirection(Qt.RightToLeft)
-        self.resize(600, 780)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 14)
-        layout.setSpacing(12)
-
-        header = QHBoxLayout()
-        title = QLabel("لوحة التحكم")
-        title.setObjectName("DialogTitle")
-        header.addWidget(title)
-        header.addStretch(1)
-        self.stamp = QLabel("")
-        self.stamp.setObjectName("ChipAccent")
-        header.addWidget(self.stamp)
-        layout.addLayout(header)
-
-        self.device_box = QTextBrowser()
-        self.programs_box = QTextBrowser()
-        self.services_box = QTextBrowser()
-        self.activity_box = QTextBrowser()
-        heights = {id(self.device_box): 150, id(self.programs_box): 96,
-                   id(self.services_box): 150, id(self.activity_box): 130}
-        for caption, viewer in (("الجهاز", self.device_box),
-                                ("البرامج المفتوحة", self.programs_box),
-                                ("الخدمات", self.services_box),
-                                ("آخر الشغل", self.activity_box)):
-            label = QLabel(caption)
-            label.setObjectName("CardTitle")
-            layout.addWidget(label)
-            viewer.setLayoutDirection(Qt.RightToLeft)
-            viewer.setFixedHeight(heights[id(viewer)])
-            layout.addWidget(viewer)
-
-        buttons = QHBoxLayout()
-        refresh = QPushButton("تحديث الآن")
-        refresh.clicked.connect(self.refresh)
-        close = QPushButton("تمام")
-        close.setObjectName("Primary")
-        close.clicked.connect(self.accept)
-        buttons.addWidget(refresh)
-        buttons.addStretch(1)
-        buttons.addWidget(close)
-        layout.addLayout(buttons)
-
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start(3000)
-        self.refresh()
-
-    def refresh(self) -> None:
-        import assistant
-        try:
-            self.device_box.setPlainText(assistant.device_status())
-        except Exception as exc:
-            self.device_box.setPlainText(f"مش قادر أقرا حالة الجهاز: {exc}")
-        try:
-            self.programs_box.setPlainText(assistant.open_apps(8))
-        except Exception as exc:
-            self.programs_box.setPlainText(f"مش قادر أشوف البرامج: {exc}")
-        try:
-            self.services_box.setPlainText(assistant.ai_status(self.cfg))
-        except Exception as exc:
-            self.services_box.setPlainText(str(exc))
-        try:
-            recent = config.recent_activity(6)
-            self.activity_box.setPlainText(
-                "\n".join(f"{item.get('at', '')}  {item.get('text', '')[:100]}"
-                          for item in recent) or "لسه مفيش حاجة.")
-        except Exception as exc:
-            self.activity_box.setPlainText(str(exc))
-        self.stamp.setText(datetime.datetime.now().strftime("%H:%M:%S"))
+def CommandCenter(cfg, parent=None):
+    """The dashboard lives in its own module so this file stays readable."""
+    from dashboard import Dashboard
+    return Dashboard(cfg, parent)
 
 
 class SettingsDialog(QDialog):
@@ -966,8 +896,8 @@ class MainWindow(QWidget):
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
-        self.setMinimumSize(430, 560)
-        self.resize(520, 700)
+        self.setMinimumSize(900, 600)
+        self.resize(1080, 720)
         self._build()
         self.status_label.setText(self._ready_text())
         self._place_window()
@@ -996,34 +926,43 @@ class MainWindow(QWidget):
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        self.dashboard_page = None
+        try:
+            from dashboard import Dashboard
+            self.dashboard_page = Dashboard(self.cfg, self)
+        except Exception as exc:
+            log(f"dashboard page failed: {exc}")
+        self.chat_page = self._build_chat_page()
+        self.tools_page = self._build_tools_page()
+        self.files_page = self._build_files_page()
+        self.apps_page = self._build_apps_page()
+        self.about_page = self._build_about_page()
+
         outer.addWidget(self._build_rail())
+        pages = [self.dashboard_page, self.chat_page, self.tools_page,
+                 self.files_page, self.apps_page, self.about_page]
+        for page in pages:
+            if page is not None:
+                self.stack.addWidget(page)
+        outer.addWidget(self.stack, 1)
+        self.show_page(0)
 
-        column = QWidget()
-        column.setObjectName("Root")
-        column_layout = QVBoxLayout(column)
-        column_layout.setContentsMargins(0, 0, 0, 0)
-        column_layout.setSpacing(0)
-        column_layout.addWidget(self._build_header())
-        self.chat = ChatArea()
-        column_layout.addWidget(self.chat, 1)
-        column_layout.addWidget(self._build_composer())
-        outer.addWidget(column, 1)
-
+    # --------------------------------------------------------------- rail
     def _build_rail(self) -> QWidget:
         rail = QFrame()
         rail.setObjectName("Sidebar")
-        rail.setFixedWidth(72)
+        rail.setFixedWidth(232)
         layout = QVBoxLayout(rail)
-        layout.setContentsMargins(12, 16, 12, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(10, 14, 10, 14)
+        layout.setSpacing(6)
 
-        logo = QPushButton()
+        logo = QLabel()
         logo.setObjectName("SidebarLogo")
         logo.setFixedSize(44, 44)
-        logo.setIcon(icons.logo_icon(26))
-        logo.setIconSize(QSize(26, 26))
-        logo.setToolTip(APP_NAME)
-        logo.clicked.connect(self.show_window)
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setPixmap(icons.logo_pixmap(44))
         layout.addWidget(logo, 0, Qt.AlignHCenter)
 
         self.state_dot = QLabel()
@@ -1031,49 +970,71 @@ class MainWindow(QWidget):
         self.state_dot.setAlignment(Qt.AlignCenter)
         self._paint_state("idle")
         layout.addWidget(self.state_dot, 0, Qt.AlignHCenter)
+        layout.addSpacing(8)
 
-        layout.addSpacing(6)
-
-        self.rail_chat = QPushButton()
-        self.rail_chat.setObjectName("Rail")
-        self.rail_chat.setIcon(icons.chat_icon())
-        self.rail_chat.setIconSize(QSize(20, 20))
-        self.rail_chat.setFixedSize(44, 42)
-        self.rail_chat.setCheckable(True)
-        self.rail_chat.setChecked(True)
-        self.rail_chat.setToolTip("الشات")
-        self.rail_chat.clicked.connect(self.show_window)
-        layout.addWidget(self.rail_chat, 0, Qt.AlignHCenter)
-
-        rail_screen = QPushButton()
-        rail_screen.setObjectName("Rail")
-        rail_screen.setIcon(icons.monitor_icon(30))
-        rail_screen.setIconSize(QSize(20, 20))
-        rail_screen.setFixedSize(44, 42)
-        rail_screen.setToolTip("بص على الشاشة (Ctrl+Alt+S)")
-        rail_screen.clicked.connect(self.ask_screen)
-        layout.addWidget(rail_screen, 0, Qt.AlignHCenter)
+        self._rail_buttons = []
+        entries = [("لوحة التحكم", icons.grid_icon(28), 0),
+                   ("الشات", icons.chat_icon(28), 1),
+                   ("الأدوات", icons.gear_icon(28), 2),
+                   ("الملفات", icons.monitor_icon(28), 3),
+                   ("البرامج", icons.monitor_icon(28), 4),
+                   ("حول", icons.chat_icon(28), 5)]
+        for text, icon, index in entries:
+            button = QPushButton(text)
+            button.setObjectName("RailItem")
+            button.setIcon(icon)
+            button.setIconSize(QSize(18, 18))
+            button.setCheckable(True)
+            button.setFixedHeight(40)
+            button.setLayoutDirection(Qt.RightToLeft)
+            small = button.font()
+            small.setPixelSize(11)
+            button.setFont(small)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _=False, i=index: self.show_page(i))
+            layout.addWidget(button)
+            self._rail_buttons.append(button)
 
         layout.addStretch(1)
-
-        rail_center = QPushButton()
-        rail_center.setObjectName("Rail")
-        rail_center.setIcon(icons.grid_icon(30))
-        rail_center.setIconSize(QSize(20, 20))
-        rail_center.setFixedSize(44, 42)
-        rail_center.setToolTip("لوحة التحكم")
-        rail_center.clicked.connect(self.open_command_center)
-        layout.addWidget(rail_center, 0, Qt.AlignHCenter)
-
-        rail_settings = QPushButton()
-        rail_settings.setObjectName("Rail")
-        rail_settings.setIcon(icons.gear_icon(30))
-        rail_settings.setIconSize(QSize(20, 20))
-        rail_settings.setFixedSize(44, 42)
-        rail_settings.setToolTip("الإعدادات")
-        rail_settings.clicked.connect(self.open_settings)
-        layout.addWidget(rail_settings, 0, Qt.AlignHCenter)
+        settings = QPushButton("الإعدادات")
+        settings.setObjectName("RailItem")
+        settings.setIcon(icons.gear_icon(28))
+        settings.setIconSize(QSize(18, 18))
+        settings.setFixedHeight(40)
+        settings.setLayoutDirection(Qt.RightToLeft)
+        settings.setCursor(Qt.PointingHandCursor)
+        settings.clicked.connect(self.open_settings)
+        layout.addWidget(settings)
         return rail
+
+    def show_page(self, index: int) -> None:
+        if index >= self.stack.count():
+            return
+        self.stack.setCurrentIndex(index)
+        for position, button in enumerate(getattr(self, "_rail_buttons", [])):
+            active = position == index
+            button.setObjectName("RailItemActive" if active else "RailItem")
+            button.setChecked(active)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        if index == 4:
+            self._refresh_apps_page()
+
+    def show_chat(self) -> None:
+        self.show_page(1)
+
+    # --------------------------------------------------------------- pages
+    def _build_chat_page(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("Root")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._build_header())
+        self.chat = ChatArea()
+        layout.addWidget(self.chat, 1)
+        layout.addWidget(self._build_composer())
+        return page
 
     def _build_header(self) -> QWidget:
         header = QWidget()
@@ -1162,6 +1123,101 @@ class MainWindow(QWidget):
         box_layout.addWidget(self.send_button)
         composer_layout.addWidget(box, 1)
         return composer
+
+    def _simple_page(self, title: str) -> tuple:
+        page = QWidget()
+        page.setObjectName("Root")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        heading = QLabel(title)
+        heading.setObjectName("DialogTitle")
+        layout.addWidget(heading)
+        return page, layout
+
+    def _build_tools_page(self) -> QWidget:
+        page, layout = self._simple_page("الأدوات")
+        hint = QLabel("كل اللي جارفيس يعمله على الجهاز وفي النت. اطلبه بالكلام عادي.")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        viewer = QTextBrowser()
+        try:
+            import integrations
+            viewer.setPlainText(integrations.catalogue())
+        except Exception as exc:
+            viewer.setPlainText(str(exc))
+        viewer.setLayoutDirection(Qt.LeftToRight)
+        layout.addWidget(viewer, 1)
+        return page
+
+    def _build_files_page(self) -> QWidget:
+        page, layout = self._simple_page("الملفات")
+        hint = QLabel("فولدراتك السريعة، ومكان إعدادات جارفيس.")
+        hint.setObjectName("Hint")
+        layout.addWidget(hint)
+        row = QHBoxLayout()
+        for name in ("Desktop", "Documents", "Downloads"):
+            button = QPushButton(name)
+            button.clicked.connect(lambda _=False, n=name: self._open_folder(Path.home() / n))
+            row.addWidget(button)
+        data_button = QPushButton("فولدر جارفيس")
+        data_button.clicked.connect(lambda: self._open_folder(config.data_dir()))
+        row.addWidget(data_button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.recent_files = QTextBrowser()
+        self.recent_files.setPlainText("دوس على أي فولدر فوق، أو قوللي «افتح ملف …».")
+        layout.addWidget(self.recent_files, 1)
+        return page
+
+    def _build_apps_page(self) -> QWidget:
+        page, layout = self._simple_page("البرامج المفتوحة")
+        self.apps_label = QLabel("…")
+        self.apps_label.setObjectName("Hint")
+        self.apps_label.setWordWrap(True)
+        layout.addWidget(self.apps_label)
+        refresh = QPushButton("تحديث")
+        refresh.clicked.connect(self._refresh_apps_page)
+        layout.addWidget(refresh, 0, Qt.AlignLeft)
+        layout.addStretch(1)
+        return page
+
+    def _refresh_apps_page(self) -> None:
+        try:
+            import assistant
+            self.apps_label.setText(assistant.open_apps(12))
+        except Exception as exc:
+            self.apps_label.setText(f"مش قادر أشوف البرامج: {exc}")
+
+    def _build_about_page(self) -> QWidget:
+        page, layout = self._simple_page("حول")
+        text = (f"Jarvis {VERSION}\n"
+                f"مساعد شخصي على اللابتوب، من CodePrint.\n\n"
+                f"ملفاتك: {config.data_dir()}\n"
+                f"الإعدادات: {config.config_path()}\n"
+                f"اللوج: {config.log_path()}")
+        body = QLabel(text)
+        body.setObjectName("Hint")
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(body)
+        release = QPushButton("صفحة الإصدارات")
+        release.clicked.connect(
+            lambda: self._open_folder(None, url="https://github.com/codeprintomar/jarvis-desktop/releases"))
+        layout.addWidget(release, 0, Qt.AlignLeft)
+        layout.addStretch(1)
+        return page
+
+    def _open_folder(self, path, url: str = "") -> None:
+        try:
+            if url:
+                import webbrowser
+                webbrowser.open(url)
+            elif path is not None:
+                os.startfile(str(path))
+        except Exception as exc:
+            log(f"open folder failed: {exc}")
 
     def _paint_state(self, state: str) -> None:
         colors = {"idle": theme.ACCENT, "listening": theme.OK, "thinking": "#f5c451",
@@ -1627,8 +1683,8 @@ class MainWindow(QWidget):
 
     # --------------------------------------------------------------- settings
     def open_command_center(self) -> None:
-        dialog = CommandCenter(self.cfg, self)
-        dialog.exec_()
+        self.show_page(0)
+        self.show_window()
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.cfg, self)
@@ -1735,6 +1791,7 @@ def render_screens(outdir: str) -> int:
     target.mkdir(parents=True, exist_ok=True)
     cfg = Config()
     window = MainWindow(cfg, headless=True)
+    window.show_page(1)                    # the chat is the first screenshot
     window.chat.clear_all()
     window.add_message("عايز أعرف إيه اللي على الشاشة دلوقتي", "user")
     window.add_message("على الشاشة برنامج VS Code مفتوح على ملف main.py، وفيه 3 أخطاء "
@@ -1743,7 +1800,6 @@ def render_screens(outdir: str) -> int:
     window.add_message("الملف 12 صفحة، أهم حاجة فيه إن مبيعات ديسمبر زادت 18% عن نوفمبر.",
                        "bot")
     window.set_status("جاهز • Gemini")
-    window.resize(520, 700)
     window.show()
     QApplication.processEvents()
     time.sleep(0.2)
@@ -1816,12 +1872,12 @@ def render_screens(outdir: str) -> int:
     wide_painter.end()
     wide.save(str(target / "07-orb-card.png"))
 
-    # the command center panel
-    center = CommandCenter(cfg)
-    center.show()
-    center.refresh()
-    center.grab().save(str(target / "08-command-center.png"))
-    center.close()
+    # the dashboard page, inside the real window
+    window.show_page(0)
+    window.dashboard_page.refresh()
+    QApplication.processEvents()
+    window.dashboard_page.grab().save(str(target / "08-command-center.png"))
+    window.show_page(1)
 
     window.close()
     return 0

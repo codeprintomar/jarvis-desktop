@@ -85,6 +85,33 @@ QPushButton#Rail {{
 QPushButton#Rail:hover {{
     background: {PANEL_2};
 }}
+QPushButton#RailItem {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 6px 10px 6px 30px;
+    font-size: 12px;
+    text-align: right;
+}}
+QPushButton#RailItem:hover {{
+    background: {PANEL_2};
+}}
+QPushButton#RailItemActive {{
+    background: rgba(79, 124, 255, 0.16);
+    border: 1px solid rgba(79, 124, 255, 0.55);
+    border-radius: 12px;
+    padding: 6px 10px 6px 30px;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: right;
+}}
+QPlainTextEdit {{
+    background: {PANEL_2};
+    border: 1px solid {BORDER};
+    border-radius: 11px;
+    padding: 8px;
+    font-size: 12px;
+}}
 QPushButton#Rail:checked {{
     background: {PANEL_2};
     border: 1px solid {BORDER};

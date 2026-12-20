@@ -53,6 +53,7 @@ class MessageCard(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self._accent = QColor(theme.ACCENT)
         self._side = "right"                 # which edge carries the pointer
+        self.on_click = None
         self.viewer = QTextBrowser(self)
         self.viewer.setFrameShape(QFrame.NoFrame)
         self.viewer.setStyleSheet(
@@ -136,6 +137,12 @@ class MessageCard(QWidget):
         self.move(x, y)
         self.update()
 
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and callable(self.on_click):
+            self.hide()
+            self.on_click()
+        super().mouseReleaseEvent(event)
+
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
 
@@ -194,6 +201,8 @@ class StatusOrb(QWidget):
             return
         if self._card is None:
             self._card = MessageCard()
+            self._card.on_click = self.clicked.emit
+        self._card.setCursor(Qt.PointingHandCursor)
         self._card.set_message(self._last_message,
                                STATE_COLORS.get(self.state, theme.ACCENT))
         self._card.place_beside(self.frameGeometry(), self._screen_rect())

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import csv
 import datetime
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import urllib.request
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -26,10 +28,10 @@ CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 # --------------------------------------------------------------- device numbers
 
-def _cpu_percent() -> float:
+def _cpu_percent(interval: float = 0.3) -> float:
     try:
         import psutil
-        return float(psutil.cpu_percent(interval=0.3))
+        return float(psutil.cpu_percent(interval=interval))
     except Exception:
         return -1.0
 
@@ -56,6 +58,100 @@ def _gpu() -> str:
     except Exception:
         pass
     return "مفيش كارت NVIDIA ظاهر (أو مفيش تعريف nvidia-smi)"
+
+
+def _gpu_numbers() -> dict:
+    """GPU load and temperature, when an NVIDIA card is actually there."""
+    info = {"gpu": -1.0, "gpu_temp": None, "gpu_name": ""}
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
+        text = (result.stdout or b"").decode("utf-8", "replace").strip()
+        if text:
+            name, util, temp = [part.strip() for part in text.split(",")[:3]]
+            info["gpu_name"] = name
+            try:
+                info["gpu"] = float(util)
+            except ValueError:
+                pass
+            try:
+                info["gpu_temp"] = int(float(temp))
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    return info
+
+
+def _cpu_temp() -> int | None:
+    """CPU temperature where Windows will tell us without extra drivers."""
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature "
+             "-ErrorAction SilentlyContinue | Select-Object -First 1).CurrentTemperature"],
+            capture_output=True, timeout=6, creationflags=CREATE_NO_WINDOW)
+        text = (result.stdout or b"").decode("utf-8", "replace").strip()
+        if text.isdigit():
+            value = int(text)
+            if value > 1000:                   # tenths of a kelvin
+                return int(round(value / 10.0 - 273.15))
+    except Exception:
+        pass
+    return None
+
+
+def system_snapshot() -> dict:
+    """The numbers behind the gauges: live, cheap, safe to call every second."""
+    cpu = _cpu_percent(0.2)          # a short window, so the number is real
+    ram_percent, ram_used, ram_total = _ram()
+    gpu = _gpu_numbers()
+    disk_free = disk_total = 0.0
+    try:
+        total, used, free = shutil.disk_usage(str(Path.home().anchor or "/"))
+        disk_free = free / 1024 ** 3
+        disk_total = total / 1024 ** 3
+    except OSError:
+        pass
+    return {"cpu": cpu, "ram": ram_percent, "ram_used": ram_used,
+            "ram_total": ram_total, "gpu": gpu["gpu"], "gpu_name": gpu["gpu_name"],
+            "gpu_temp": gpu["gpu_temp"], "cpu_temp": _cpu_temp(),
+            "disk_free": disk_free, "disk_total": disk_total,
+            "front": foreground_app()}
+
+
+TODOERY_BASE = "https://todoery.jarvis-c6dff1.workers.dev"
+
+
+def _get_json(url: str, headers: dict) -> dict:
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+def today_tasks(config) -> list:
+    """Today's tasks, read from Todoery when it is configured."""
+    key = (config.get("todoery_key") or "").strip() if config is not None else ""
+    if not key:
+        return []
+    try:
+        import datetime
+        today = datetime.date.today().isoformat()
+        data = _get_json(f"{TODOERY_BASE}/api/todo/tasks?date={today}",
+                         {"X-API-Key": key, "User-Agent": "jarvis-desktop/1.6"})
+        rows = data.get("tasks") if isinstance(data, dict) else data
+        tasks = []
+        for task in (rows or [])[:6]:
+            if not isinstance(task, dict):
+                continue
+            tasks.append({"title": str(task.get("title") or "")[:80],
+                          "done": bool(task.get("done"))})
+        return tasks
+    except Exception as exc:
+        log(f"todoery today failed: {exc}")
+        return []
 
 
 def device_status() -> str:
