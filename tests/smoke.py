@@ -911,6 +911,21 @@ def test_ui() -> None:
     out = Path(tempfile.mkdtemp())
     code = ui.render_screens(str(out))
     shots = sorted(p.name for p in out.glob("*.png"))
+    # The blank-reply bug: the streaming code calls set_text on the bubble. It
+    # was missing, PyQt swallowed the error inside the slot, and every answer
+    # stayed an empty bubble while the window sat on "بيفكر…".
+    bubble = ui.Bubble("قديم", "bot")
+    check("a bubble can be updated while the answer streams in",
+          hasattr(bubble, "set_text"), type(bubble).__name__)
+    bubble.set_text("رد جديد")
+    check("the updated text is what the window shows", bubble._label.text() == "رد جديد",
+          bubble._label.text())
+    area = ui.ChatArea()
+    made = area.add("", "bot")
+    made.set_text("أول رد")
+    check("the chat hands back a bubble that can take text",
+          made._label.text() == "أول رد", made._label.text())
+
     import theme
     loaded = theme.install_fonts()
     check("the bundled arabic font loads", len(loaded) == 3 and theme.FONT == "Tajawal",
