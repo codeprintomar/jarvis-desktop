@@ -200,6 +200,8 @@ class Brain:
         pending_images = list(images or [])
         final = ""
         last_tool_result = ""
+        last_finish = ""
+        last_usage = {}
         first_ms = None
         model_name = ""
         for step in range(4):
@@ -207,6 +209,8 @@ class Brain:
             reply, timings = self._stream_round(system, turns, pending_images,
                                                on_delta if step == 0 else None)
             model_name = timings.get("model", "")
+            last_finish = timings.get("finish_reason", "")
+            last_usage = timings.get("usage", {})
             if first_ms is None:
                 first_ms = timings.get("ttft_ms")
             pending_images = []
@@ -235,9 +239,12 @@ class Brain:
                         "شوف jarvis.log أو غيّر الموديل من الإعدادات.")
         total_ms = int((time.time() - started) * 1000)
         self._remember_turn(text, final)
-        self.last_timings = {"ttft_ms": first_ms, "total_ms": total_ms, "model": model_name}
+        self.last_timings = {"ttft_ms": first_ms, "total_ms": total_ms,
+                             "model": model_name, "finish_reason": last_finish,
+                             "usage": last_usage}
         return {"text": final, "images": [], "ms": total_ms,
-                "ttft_ms": first_ms, "total_ms": total_ms, "model": model_name}
+                "ttft_ms": first_ms, "total_ms": total_ms, "model": model_name,
+                "finish_reason": last_finish, "usage": last_usage}
 
     # -------------------------------------------------------------- helpers
     def _stream_round(self, system: str, turns: list, images: list, on_delta):
@@ -263,6 +270,7 @@ class Brain:
         result = None
         last_error = None
         empty_from = []
+        limited_from = []
         for provider in chain:
             try:
                 result = provider.stream(system, turns, images, sink)
@@ -270,6 +278,11 @@ class Brain:
                 last_error = exc
                 if state["emitted"]:
                     raise                    # already talking; don't start over
+                if getattr(exc, "kind", "") == "rate_limit":
+                    # Say it out loud: otherwise a spent daily quota looks
+                    # exactly like the app being broken.
+                    limited_from.append(provider.name)
+                    self.on_status(f"حد {provider.name} خلص — بجرب موديل تاني…")
                 log(f"{provider.name} failed ({exc}); trying the next one")
                 continue
             if (result.get("text") or "").strip():
@@ -283,12 +296,18 @@ class Brain:
                 f"{result.get('reasoning_chars')}); trying the next model")
             result = None
         if result is None:
+            if limited_from and (not last_error or last_error.kind == "rate_limit"):
+                hint = ("ضيف مفتاح Gemini من الإعدادات (مجاني) يبقى احتياطي دائم، "
+                        "أو استنى بكرة.")
+                raise BrainError(
+                    "الحد المجاني خلص على الموديلات كلها: " + "، ".join(limited_from) +
+                    ".\n" + hint, "rate_limit")
             if empty_from and not last_error:
                 raise BrainError(
                     "الموديل رجع رد فاضي — صرف كل حد التوكنز في التفكير.\n"
                     "جرب تاني؛ ولو بتتكرر غيّر الموديل من الإعدادات إلى "
                     "qwen/qwen3.8-27b أو gemini-3.5-flash-lite.\n"
-                    f"({', '.join(empty_from)})")
+                    f"({', '.join(empty_from)})", "empty")
             raise last_error or BrainError("مفيش موديل رد.")
         text = result.get("text", "")
         # The reply turned out to be plain text after all: show it now.

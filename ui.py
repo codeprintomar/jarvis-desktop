@@ -80,14 +80,27 @@ class TestWorker(QThread):
     def run(self) -> None:
         try:
             answer = self.brain.ask("قول كلمة واحدة بس: تمام")
+            text = (answer.get("text") or "").strip()
             first = answer.get("ttft_ms") or 0
             total = answer.get("total_ms") or answer.get("ms") or 0
-            self.result.emit(f"شغال ✅ {answer.get('model') or ''} — أول كلمة "
-                             f"{first / 1000:.1f}s، الإجابة كلها {total / 1000:.1f}s")
+            usage = answer.get("usage") or {}
+            detail = ("موديل {} • {} حرف • finish={} • tokens {}/{}".format(
+                answer.get("model") or "?",
+                len(text),
+                answer.get("finish_reason") or "-",
+                usage.get("prompt_tokens", usage.get("promptTokenCount", "-")),
+                usage.get("completion_tokens", usage.get("candidatesTokenCount", "-"))))
+            if not text:
+                line = "مش شغال ❌ الموديل رجع رد فاضي — " + detail
+            else:
+                line = (f"شغال ✅ «{text[:40]}» — أول كلمة {first / 1000:.1f}s، "
+                        f"الإجابة {total / 1000:.1f}s\n{detail}")
         except BrainError as exc:
-            self.result.emit("مش شغال ❌  " + str(exc)[:200])
+            line = "مش شغال ❌  " + str(exc)[:300]
         except Exception as exc:
-            self.result.emit(f"مش شغال ❌  {exc}")
+            line = f"مش شغال ❌  {exc}"
+        log("connection test: " + line.replace("\n", " | "))
+        self.result.emit(line)
 
 
 # ---------------------------------------------------------------------- pieces
@@ -432,6 +445,7 @@ class SettingsDialog(QDialog):
         self.test_label = QLabel("")
         self.test_label.setObjectName("Hint")
         self.test_label.setWordWrap(True)
+        self.test_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.test_label)
 
         buttons = QHBoxLayout()
@@ -844,7 +858,7 @@ class MainWindow(QWidget):
             provider = self.brain.provider().name
         except BrainError:
             provider = "بدون مفتاح"
-        return f"جاهز • {provider}"
+        return f"جاهز • {provider} • v{VERSION}"
 
     def show_welcome(self) -> None:
         self.add_message(

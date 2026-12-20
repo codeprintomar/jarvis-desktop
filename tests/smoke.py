@@ -466,6 +466,116 @@ def test_empty_reply_falls_through() -> None:
           "completion_tokens=700" in log_text, log_text[-160:])
 
 
+def test_rate_limit_falls_through() -> None:
+    """A spent daily quota must look like a quota, and must not stop the answer."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    body = (b'{"error":{"message":"Rate limit reached for model in organization on '
+            b'requests per day (RPD): Limit 100, Used 100.","type":"tokens"}}')
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            model = payload.get("model", "")
+            if model == "spent":
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Retry-After", "3600")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(('data: {"choices":[{"delta":'
+                              '{"content":"\u062a\u0645\u0627\u0645"}}]}\n\n').encode("utf-8"))
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    import brain as brainmod
+    from providers import BrainError, GroqProvider, classify
+
+    check("a 429 is classified as a rate limit", classify("HTTP 429: too many") == "rate_limit")
+
+    spent = GroqProvider("k", "spent", base=url)
+    kind, message = "", ""
+    try:
+        spent.stream("s", [{"role": "user", "text": "hi"}], [])
+    except BrainError as exc:
+        kind, message = exc.kind, str(exc)
+    check("a spent quota says so and names the daily limit",
+          kind == "rate_limit" and "خلص" in message and "حد يومي" in message,
+          message[:80])
+
+    original = brainmod.make_chain
+    try:
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "spent", base=url), GroqProvider("k", "fine", base=url)]
+        engine = brainmod.Brain({})
+        text, timings = engine._stream_round("sys", [{"role": "user", "text": "hi"}], [], None)
+        check("a rate-limited model falls through to the next one",
+              text.strip() == "تمام", text)
+
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "spent", base=url)]
+        kind2, message2 = "", ""
+        try:
+            engine._stream_round("sys", [{"role": "user", "text": "hi"}], [], None)
+        except BrainError as exc:
+            kind2, message2 = exc.kind, str(exc)
+        check("when every model is spent the message is about the quota",
+              kind2 == "rate_limit" and "الحد المجاني خلص" in message2, message2[:80])
+        check("a spent quota is not reported as an empty reply",
+              "فاضي" not in message2, message2[:80])
+    finally:
+        brainmod.make_chain = original
+        server.shutdown()
+
+
+def test_chain_reaches_the_other_provider() -> None:
+    """Whatever he picked, a spent Groq quota still ends at Gemini."""
+    import providers as provmod
+
+    class Cfg(dict):
+        pass
+
+    cfg = Cfg(provider="groq", groq_key="g", gemini_key="x",
+              groq_text_model="openai/gpt-oss-120b",
+              groq_fast_model="qwen/qwen3.8-27b",
+              gemini_model="gemini-3.5-flash-lite")
+    chain = provmod.make_chain(cfg)
+    check("groq first when he picked groq", chain and isinstance(chain[0], provmod.GroqProvider),
+          str([p.name for p in chain]))
+    check("gemini is still there as the last resort",
+          isinstance(chain[-1], provmod.GeminiProvider), str([p.name for p in chain]))
+
+    cfg2 = Cfg(provider="gemini", groq_key="g", gemini_key="x",
+               groq_text_model="openai/gpt-oss-120b",
+               groq_fast_model="qwen/qwen3.8-27b",
+               gemini_model="gemini-3.5-flash-lite")
+    chain2 = provmod.make_chain(cfg2)
+    check("groq is the last resort when he picked gemini",
+          isinstance(chain2[-1], provmod.GroqProvider), str([p.name for p in chain2]))
+
+    cfg3 = Cfg(provider="groq", groq_key="g", gemini_key="",
+               groq_text_model="openai/gpt-oss-120b",
+               groq_fast_model="", gemini_model="gemini-3.5-flash-lite")
+    chain3 = provmod.make_chain(cfg3)
+    check("the spare groq model is used even if the field was blanked",
+          len(chain3) == 2 and "qwen" in getattr(chain3[1], "text_model", ""),
+          str([p.name for p in chain3]))
+
+
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -738,6 +848,8 @@ def main() -> int:
                       ("full path", test_full_path_arabic),
                       ("strftime formats", test_no_non_ascii_strftime_format),
                       ("empty reply", test_empty_reply_falls_through),
+                      ("rate limit", test_rate_limit_falls_through),
+                      ("provider chain", test_chain_reaches_the_other_provider),
                       ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")

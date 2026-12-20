@@ -26,6 +26,30 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 class BrainError(Exception):
     """Something the owner can act on: a missing key, a dead model, no network."""
 
+    def __init__(self, message: str, kind: str = "other") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def classify(detail: str) -> str:
+    """Which kind of failure this is, so the window can say the right thing."""
+    low = (detail or "").lower()
+    if "429" in low or "rate limit" in low or "quota" in low or "too many requests" in low:
+        return "rate_limit"
+    if "401" in low or "403" in low or "api key" in low or "api_key_invalid" in low:
+        return "auth"
+    if "404" in low or "not found" in low or "no longer available" in low:
+        return "model"
+    if "timed out" in low or "timeout" in low or "urlopen error" in low or "getaddrinfo" in low:
+        return "network"
+    return "other"
+
+
+def is_daily_limit(detail: str) -> bool:
+    low = (detail or "").lower()
+    return any(word in low for word in ("per day", "(tpd)", "(rpd)", "tokens per day",
+                                        "requests per day", "daily"))
+
 
 def _friendly(detail: str) -> str:
     low = detail.lower()
@@ -37,7 +61,12 @@ def _friendly(detail: str) -> str:
     if "api key not valid" in low or "api_key_invalid" in low or "401" in low or "invalid api key" in low:
         return "المفتاح مش مقبول. افتح الإعدادات وحط مفتاح صحيح.\n" + f"({detail[:200]})"
     if "429" in low or "quota" in low or "rate limit" in low:
-        return ("وصلنا لحد الاستخدام المجاني دلوقتي. استنى دقيقة وجرب تاني.\n"
+        if is_daily_limit(detail):
+            return ("الحد المجاني للموديل ده خلص للنهارده — كل موديل له حد يومي لوحده.\n"
+                    "بجرب موديل تاني على طول، ولو الكل خلص: استنى بكرة، أو ضيف مفتاح "
+                    "Gemini من الإعدادات يبقى احتياطي دائم.\n"
+                    + f"({detail[:200]})")
+        return ("الموديل مشغول دلوقتي (حد الطلبات في الدقيقة). بجرب موديل تاني…\n"
                 + f"({detail[:200]})")
     if "timed out" in low or "timeout" in low:
         return "النت بطيء أو قاطع. جرب تاني."
@@ -49,10 +78,23 @@ def _open(request, timeout=60):
 
 
 def _error_body(exc) -> str:
+    """The provider's own explanation, read exactly once.
+
+    urllib lets the body be read only once, so remember it on the exception:
+    reading it twice is how a 429 turned into "HTTP 429: " with no detail.
+    """
+    cached = getattr(exc, "jarvis_body", None)
+    if cached is not None:
+        return cached
     try:
-        return exc.read().decode("utf-8", "replace")[:400]
+        text = exc.read().decode("utf-8", "replace")[:400]
     except Exception:
-        return ""
+        text = ""
+    try:
+        exc.jarvis_body = text
+    except Exception:
+        pass
+    return text
 
 
 # ------------------------------------------------------------------- groq
@@ -105,7 +147,8 @@ class GroqProvider:
         except urllib.error.HTTPError as exc:
             detail = _error_body(exc)
             if exc.code != 400:
-                raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"))
+                raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"),
+                                 classify(f"HTTP {exc.code}: {detail}"))
             # A model that does not know these fields: ask again with the plain
             # request instead of failing the whole reply.
             log(f"Groq rejected the extra fields ({detail[:200]}); retrying plain")
@@ -114,7 +157,8 @@ class GroqProvider:
             try:
                 return self._attempt(model, payload, on_delta)
             except urllib.error.HTTPError as again:
-                raise BrainError(_friendly(f"HTTP {again.code}: {_error_body(again)}"))
+                detail = f"HTTP {again.code}: {_error_body(again)}"
+                raise BrainError(_friendly(detail), classify(detail))
 
     def _attempt(self, model: str, payload: dict, on_delta=None) -> dict:
         request = urllib.request.Request(
@@ -173,7 +217,7 @@ class GroqProvider:
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             log(f"Groq network error: {exc}")
-            raise BrainError(_friendly(str(exc)))
+            raise BrainError(_friendly(str(exc)), classify(str(exc)))
         total = time.time()
         text = "".join(pieces)
         log(f"{self.name}: model={model} chars={len(text)} finish={finish or '-'} "
@@ -276,9 +320,10 @@ class GeminiProvider:
                 log("Gemini does not know thinkingConfig for this model; retrying plain")
                 return self.stream(system, turns, images, on_delta, allow_thinking=False)
             log(f"Gemini HTTP {exc.code}: {detail}")
-            raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"))
+            raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"),
+                             classify(f"HTTP {exc.code}: {detail}"))
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise BrainError(_friendly(str(exc)))
+            raise BrainError(_friendly(str(exc)), classify(str(exc)))
         total = time.time()
         text = "".join(pieces)
         log(f"{self.name}: model={self.model} chars={len(text)} finish={finish or '-'} "
@@ -327,9 +372,13 @@ def make_chain(config, wants_images: bool = False) -> list:
         return [gemini()]
     if choice == "gemini" and gemini_key:
         chain.append(gemini())
+        if groq_key:                       # last resort: the other free provider
+            chain.append(groq_main())
     elif choice == "groq" and groq_key:
         chain.append(groq_main())
         chain.append(groq_spare())
+        if gemini_key:                     # a spent daily quota must not stop him
+            chain.append(gemini())
     else:
         if groq_key:
             chain.append(groq_main())
