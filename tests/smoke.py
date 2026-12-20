@@ -16,6 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
+# The owner's real files live in %APPDATA%\Jarvis; the tests get their own folder
+# so a test run can never read or overwrite them.
+os.environ.setdefault("JARVIS_DATA_DIR", tempfile.mkdtemp(prefix="jarvis-data-"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:                                   # Arabic text in the log on a cp1252 console
@@ -351,7 +354,7 @@ def test_settings_utf8() -> None:
     cfg.set("todoery_key", "مفتاح،تودوري")
     saved = cfg.save()
     check("settings save reports success", saved is True, str(saved))
-    raw = (temp / "jarvis_config.json").read_bytes()
+    raw = config.config_path().read_bytes()
     check("settings file is utf-8 on disk", tricky.encode("utf-8") in raw)
     reloaded = config.Config()
     check("settings round-trip keeps the Arabic comma",
@@ -457,7 +460,7 @@ def test_empty_reply_falls_through() -> None:
     import config
     log_text = ""
     try:
-        log_text = (Path(config.base_dir()) / "jarvis.log").read_text(encoding="utf-8")
+        log_text = config.log_path().read_text(encoding="utf-8")
     except Exception:
         pass
     check("the log names the empty reply and the stop reason",
@@ -667,6 +670,49 @@ def test_empty_answer_is_not_remembered() -> None:
           roles == ["system", "user", "assistant"], str(roles))
 
 
+def test_settings_live_outside_the_install_folder() -> None:
+    """A new version is installed over the old one; the keys must survive it."""
+    import config
+    install = Path(tempfile.mkdtemp(prefix="install-"))
+    data = Path(tempfile.mkdtemp(prefix="appdata-"))
+    old_base = config.base_dir
+    old_env = os.environ.get("JARVIS_DATA_DIR")
+    try:
+        config.base_dir = lambda: install
+        os.environ["JARVIS_DATA_DIR"] = str(data)
+        cfg = config.Config()
+        cfg.set("groq_key", "gsk_persist")
+        check("settings are saved", cfg.save() is True)
+        check("nothing is written into the install folder",
+              not (install / "jarvis_config.json").exists())
+        check("the settings file is in the data folder",
+              (data / "jarvis_config.json").is_file())
+
+        import shutil
+        shutil.rmtree(install)                     # a reinstall wipes the program
+        install.mkdir()
+        check("a reinstall keeps the settings", config.Config().get("groq_key") == "gsk_persist")
+
+        # an older build left its settings next to the exe
+        (install / "jarvis_config.json").write_text(
+            json.dumps({"groq_key": "gsk_from_old_build"}), encoding="utf-8")
+        (data / "jarvis_config.json").unlink()
+        moved = config.migrate_legacy()
+        check("an old settings file is carried over", "jarvis_config.json" in moved, str(moved))
+        check("the carried-over values are the ones used",
+              config.Config().get("groq_key") == "gsk_from_old_build")
+        check("the old file is left where it was",
+              (install / "jarvis_config.json").is_file())
+        check("a second run does not overwrite the new copy",
+              config.migrate_legacy() == [])
+    finally:
+        config.base_dir = old_base
+        if old_env is None:
+            os.environ.pop("JARVIS_DATA_DIR", None)
+        else:
+            os.environ["JARVIS_DATA_DIR"] = old_env
+
+
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -776,7 +822,7 @@ def test_full_path_arabic() -> None:
     facts = [item.get("text") for item in config.load_memory().get("facts", [])]
     check("memory keeps the arabic comma", any(phrase == text for text in facts))
     config.log(phrase)
-    logged = (temp / "jarvis.log").read_text(encoding="utf-8")
+    logged = config.log_path().read_text(encoding="utf-8")
     check("the log keeps the arabic comma", phrase in logged, logged[:40])
 
 
@@ -960,6 +1006,7 @@ def main() -> int:
                       ("empty reply", test_empty_reply_falls_through),
                       ("rate limit", test_rate_limit_falls_through),
                       ("provider chain", test_chain_reaches_the_other_provider),
+                      ("data folder", test_settings_live_outside_the_install_folder),
                       ("stream edges", test_stream_edge_cases),
                       ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),

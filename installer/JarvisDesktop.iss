@@ -1,9 +1,10 @@
 ; Jarvis - Windows installer
-; Asks where to install (D:\Jarvis by default), keeps settings and memory in
-; that same folder, and needs no administrator rights.
+; Asks where to install (D:\Jarvis by default) and needs no administrator rights.
+; Settings, memory and the log live in %APPDATA%\Jarvis, outside this folder,
+; so installing a new version can never touch them.
 
 #define MyAppName "Jarvis"
-#define MyAppVersion "1.5.7"
+#define MyAppVersion "1.5.8"
 #define MyAppExeName "Jarvis.exe"
 
 [Setup]
@@ -43,6 +44,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Run Jarvis now"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-Type: files; Name: "{app}\jarvis_config.json"
-Type: files; Name: "{app}\jarvis.log"
+; Nothing under [UninstallDelete]: the owner's settings, memory and log live in
+; %APPDATA%\Jarvis now, and an install, an upgrade or an uninstall must never
+; delete them. The old copies that an earlier version left next to the exe are
+; copied across automatically on first run and then left alone too.

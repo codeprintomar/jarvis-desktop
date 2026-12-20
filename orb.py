@@ -11,7 +11,7 @@ import math
 
 from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
-from PyQt5.QtWidgets import QAction, QMenu, QWidget
+from PyQt5.QtWidgets import QAction, QMenu, QToolTip, QWidget
 
 import theme
 
@@ -59,7 +59,37 @@ class StatusOrb(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start(40)                      # ~25 frames a second, cheap
 
+        # Hovering shows the last thing that was said, after a short pause so it
+        # never flashes while the circle is being dragged.
+        self._last_message = ""
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(self._show_last_message)
+
         self._place()
+
+    # --------------------------------------------------------------- tooltip
+    def set_last_message(self, text: str) -> None:
+        """Remember the newest message so a hover can show it."""
+        text = " ".join((text or "").split())
+        self._last_message = text[:220]
+
+    def _show_last_message(self) -> None:
+        if not self._last_message or self.state == "listening":
+            return
+        if not self.underMouse():
+            return
+        QToolTip.showText(self.mapToGlobal(QPoint(0, -8)), self._last_message, self)
+
+    def enterEvent(self, event) -> None:
+        if self.state != "listening" and self._last_message:
+            self._hover_timer.start(400)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_timer.stop()
+        QToolTip.hideText()
+        super().leaveEvent(event)
 
     # ------------------------------------------------------------------ state
     def set_state(self, state: str) -> None:
@@ -67,6 +97,9 @@ class StatusOrb(QWidget):
             state = "idle"
         self.state = state
         self.setToolTip("جارفيس — " + STATE_LABELS[state])
+        if state == "listening":
+            self._hover_timer.stop()
+            QToolTip.hideText()
         self.update()
 
     def _tick(self) -> None:

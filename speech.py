@@ -56,17 +56,47 @@ def remaining(config) -> int:
     return max(0, MONTHLY_LIMIT - used_this_month(config))
 
 
+SPOKEN_WORDS = 25          # the ear gets a headline, not the essay
+SPOKEN_CHARS = 200
+
+
+def _clip(text: str) -> str:
+    words = text.split()
+    if len(words) > SPOKEN_WORDS:
+        text = " ".join(words[:SPOKEN_WORDS]).rstrip("،,") + "…"
+    if len(text) > SPOKEN_CHARS:
+        text = text[:SPOKEN_CHARS].rsplit(" ", 1)[0] + "…"
+    return text.strip()
+
+
 def short_version(text: str) -> str:
-    """Speak the first couple of sentences, not the whole essay."""
-    text = (text or "").strip()
-    if len(text) <= MAX_CHARS_PER_REPLY:
-        return text
-    cut = text[:MAX_CHARS_PER_REPLY]
-    for mark in (". ", "؟ ", "! ", ".\n", "\n"):
-        index = cut.rfind(mark)
-        if index > 120:
-            return cut[:index + 1].strip()
-    return cut.rsplit(" ", 1)[0].strip() + "…"
+    """What the voice says: one or two sentences, about 25 words.
+
+    The whole answer stays on screen. This also keeps the free ElevenLabs
+    characters for the replies that matter.
+    """
+    import re
+    text = re.sub(r"```.*?```", " ", text or "", flags=re.S)
+    text = re.sub(r"[#*_>`]", "", text).strip()
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    bullets = [line for line in lines
+               if line[:1] in "-•*·" or re.match(r"^\d+[.)]", line)]
+    if len(bullets) >= 2:
+        first = bullets[0].lstrip("-•*· ").strip()
+        first = re.sub(r"^\d+[.)]\s*", "", first)
+        return _clip(f"لقيت {len(bullets)} نتايج، أهمهم {first}")
+    spoken = ""
+    for piece in re.split(r"(?<=[.!?؟])\s+", text):
+        candidate = (spoken + " " + piece).strip()
+        if spoken and (len(candidate.split()) > SPOKEN_WORDS
+                       or len(candidate) > SPOKEN_CHARS):
+            break
+        spoken = candidate
+        if len(spoken.split()) >= SPOKEN_WORDS or len(spoken) >= SPOKEN_CHARS:
+            break
+    return _clip(spoken or text)
 
 
 def synthesize(text: str, config) -> bytes | None:

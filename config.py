@@ -1,19 +1,21 @@
 """Settings and small local state for Jarvis Desktop.
 
-Everything the program remembers lives next to the program itself, in the folder
-it was installed into (the owner installs on D:\\Jarvis), so a reinstall or a
-move of the folder keeps the settings and the memory with it.
+The owner's data - settings, memory, log - lives in %APPDATA%\\Jarvis, outside
+the install folder, so installing a new version over the old one can never touch
+it. An older build kept the same files next to the exe; the first run of this
+one copies them across once.
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.7"
+VERSION = "1.5.8"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -64,16 +66,61 @@ def base_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def data_dir() -> Path:
+    """Where the owner's own files live: never inside the install folder."""
+    override = (os.environ.get("JARVIS_DATA_DIR") or "").strip()
+    if override:
+        return Path(override)
+    appdata = (os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA") or "").strip()
+    if appdata:
+        return Path(appdata) / "Jarvis"
+    return Path.home() / ".jarvis"
+
+
 def config_path() -> Path:
-    return base_dir() / "jarvis_config.json"
+    return data_dir() / "jarvis_config.json"
 
 
 def memory_path() -> Path:
-    return base_dir() / "jarvis_memory.json"
+    return data_dir() / "jarvis_memory.json"
 
 
 def log_path() -> Path:
-    return base_dir() / "jarvis.log"
+    return data_dir() / "jarvis.log"
+
+
+LEGACY_FILES = ("jarvis_config.json", "jarvis_memory.json", "jarvis.log")
+
+
+def migrate_legacy() -> list[str]:
+    """Copy settings and memory from the old install folder into %APPDATA%.
+
+    Runs once per start and only when the new copy does not exist yet, so a key
+    the owner pasted into an older build survives this move. The old files are
+    left where they are; nothing is deleted.
+    """
+    target = data_dir()
+    source = base_dir()
+    if target == source:
+        return []
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    moved = []
+    for name in LEGACY_FILES:
+        old = source / name
+        new = target / name
+        if not old.is_file() or new.exists():
+            continue
+        try:
+            shutil.copy2(old, new)
+            moved.append(name)
+        except OSError:
+            continue
+    if moved:
+        log(f"moved {', '.join(moved)} from {source} into {target}")
+    return moved
 
 
 def _read_json(path: Path, fallback):
@@ -84,6 +131,13 @@ def _read_json(path: Path, fallback):
         return fallback
 
 
+def _ensure_data_dir() -> None:
+    try:
+        data_dir().mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+
 def _write_json(path: Path, data) -> bool:
     """Write atomically, always as UTF-8, and never raise into the window.
 
@@ -91,6 +145,7 @@ def _write_json(path: Path, data) -> bool:
     the Windows console code page (cp1256, cp437) never gets a say.
     """
     tmp = None
+    _ensure_data_dir()
     try:
         fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".jarvis-", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
@@ -112,6 +167,10 @@ def _write_json(path: Path, data) -> bool:
 class Config:
     def __init__(self) -> None:
         self.data = dict(DEFAULTS)
+        try:
+            migrate_legacy()
+        except Exception:                       # never stop the program for this
+            pass
         self.load()
 
     def load(self) -> None:
@@ -192,6 +251,7 @@ def _now() -> str:
 def log(message: str) -> None:
     """Append one line to jarvis.log; never raise because of logging."""
     try:
+        _ensure_data_dir()
         with open(log_path(), "a", encoding="utf-8", errors="replace") as fh:
             fh.write(f"{_now()}  {message}\n")
     except Exception:                           # noqa: BLE001 - logging must not crash

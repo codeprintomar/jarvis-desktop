@@ -6,6 +6,7 @@ so the window never freezes while an answer is on its way.
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import sys
 import threading
@@ -16,6 +17,7 @@ from PyQt5.QtCore import (QEvent, QPoint, QSize, Qt, QThread, QTimer, QUrl,
                           pyqtSignal)
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import (QAction, QApplication, QCheckBox, QComboBox, QDialog,
+                              QFileDialog,
                              QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                              QMessageBox, QPushButton, QScrollArea, QSizePolicy,
                              QSystemTrayIcon, QVBoxLayout, QWidget)
@@ -24,6 +26,7 @@ import icons
 import theme
 from orb import STATE_LABELS, StatusOrb
 from brain import Brain, BrainError
+import config
 from config import APP_NAME, VERSION, Config, base_dir, log
 from voice import Speaker, has_arabic, listen
 
@@ -551,8 +554,30 @@ class SettingsDialog(QDialog):
         card.addWidget(self.hotkey_talk)
         card.addWidget(self.ptt_enabled)
 
+        card = self._card(layout, "ملفاتك",
+                          "الإعدادات والذاكرة واللوج هنا — بره فولدر التثبيت، "
+                          "فالتحديث مش بيلمسهم.")
+        path_label = QLabel(str(config.data_dir()))
+        path_label.setObjectName("Hint")
+        path_label.setWordWrap(True)
+        path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        path_label.setLayoutDirection(Qt.LeftToRight)
+        card.addWidget(path_label)
+        data_row = QHBoxLayout()
+        open_button = QPushButton("افتح الفولدر")
+        open_button.clicked.connect(self._open_data_dir)
+        backup_button = QPushButton("نسخة احتياطية")
+        backup_button.clicked.connect(self._backup)
+        restore_button = QPushButton("استرجاع")
+        restore_button.clicked.connect(self._restore)
+        data_row.addWidget(open_button)
+        data_row.addWidget(backup_button)
+        data_row.addWidget(restore_button)
+        data_row.addStretch(1)
+        card.addLayout(data_row)
+
         card = self._card(layout, "السلوك")
-        self.voice_reply = QCheckBox("يرد عليّ بالصوت")
+        self.voice_reply = QCheckBox("يرد بالصوت — ملخص قصير بس، والرد كله على الشاشة")
         self.voice_reply.setChecked(bool(cfg.get("voice_reply")))
         self.autostart = QCheckBox("يفتح مع الويندوز ويفضل في التراي")
         self.autostart.setChecked(bool(cfg.get("autostart")))
@@ -647,6 +672,52 @@ class SettingsDialog(QDialog):
         self.cfg.set("gemini_key", self.gemini.text().strip())
         self.cfg.set("groq_key", self.groq.text().strip())
         self.cfg.set("provider", self.provider.currentData())
+
+    def _open_data_dir(self) -> None:
+        try:
+            import os
+            os.startfile(str(config.data_dir()))
+        except Exception:
+            try:
+                import subprocess
+                subprocess.Popen(["explorer", str(config.data_dir())])
+            except Exception as exc:
+                log(f"open data folder failed: {exc}")
+
+    def _backup(self) -> None:
+        target, _filter = QFileDialog.getSaveFileName(
+            self, "نسخة احتياطية من إعدادات جارفيس",
+            str(Path.home() / "jarvis-backup.json"), "JSON (*.json)")
+        if not target:
+            return
+        payload = {"settings": self.cfg.data, "memory": config.load_memory()}
+        try:
+            Path(target).write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                                    encoding="utf-8")
+            self.test_label.setText("النسخة الاحتياطية اتحفظت: " + target)
+        except Exception as exc:
+            self.test_label.setText("مقدرتش أحفظ النسخة: " + str(exc)[:120])
+
+    def _restore(self) -> None:
+        source, _filter = QFileDialog.getOpenFileName(
+            self, "استرجاع إعدادات جارفيس", str(Path.home()), "JSON (*.json)")
+        if not source:
+            return
+        try:
+            payload = json.loads(Path(source).read_text(encoding="utf-8"))
+        except Exception as exc:
+            self.test_label.setText("الملف مش مقروء: " + str(exc)[:120])
+            return
+        settings = payload.get("settings") or {}
+        for key, value in settings.items():
+            if key in config.DEFAULTS:
+                self.cfg.set(key, value)
+        self.cfg.save()
+        memory = payload.get("memory") or {}
+        if memory:
+            config.save_memory(memory)
+        self.test_label.setText("اتسترجع — اقفل الإعدادات وافتحها تاني عشان تشوف القيم.")
+        log("settings restored from a backup file")
 
     def _revoke_chat(self) -> None:
         self.cfg.set("telegram_chat_id", "")
@@ -1093,8 +1164,14 @@ class MainWindow(QWidget):
             self.orb.setVisible(bool(visible))
 
     # ------------------------------------------------------------------- chat
+    def _tell_orb(self, text: str) -> None:
+        if getattr(self, "orb", None) is not None:
+            self.orb.set_last_message(text)
+
     def add_message(self, text: str, kind: str = "bot") -> None:
         self.chat.add(text, kind)
+        if kind in ("user", "bot") and (text or "").strip():
+            self._tell_orb(text)
 
     def set_status(self, text: str) -> None:
         self.status_label.setText(text)
@@ -1111,7 +1188,10 @@ class MainWindow(QWidget):
         try:
             provider = self.brain.provider().name
         except BrainError:
-            provider = "بدون مفتاح"
+            # Say what to do, not just what is missing.
+            if getattr(self, "model_chip", None) is not None:
+                self.model_chip.setText("محتاج مفتاح ⚙")
+            return "محتاج مفتاح — افتح الإعدادات ⚙ والصق مفتاح Groq أو Gemini"
         if getattr(self, "model_chip", None) is not None:
             self.model_chip.setText(provider)
         return f"جاهز • {provider}"
@@ -1197,10 +1277,9 @@ class MainWindow(QWidget):
             self._reply_bubble = self.chat.add("", "bot")
         self._stream_text += chunk
         self._reply_bubble.set_text(self._stream_text)
+        self._tell_orb(self._stream_text)
         self.chat.scroll_bottom()
         self.set_state("speaking")
-        if self.cfg.get("voice_reply"):
-            self._speak_stream()
 
     def _speak_stream(self) -> None:
         """Say each finished sentence while the rest is still being written."""
@@ -1227,9 +1306,11 @@ class MainWindow(QWidget):
         else:
             self.add_message(text, "bot")
         if self.cfg.get("voice_reply") and not result.get("error"):
-            tail = text[len(self._spoken or ""):].strip()
-            if tail:
-                self.speaker.say(tail, enabled=True)
+            # The voice gets a short headline; the whole answer stays on screen.
+            import speech as speech_module
+            headline = speech_module.short_version(text)
+            if headline:
+                self.speaker.say(headline, enabled=True)
         self._spoken = ""
         self.set_busy(False)
         first = result.get("ttft_ms") or 0
