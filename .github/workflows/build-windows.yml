@@ -164,7 +164,14 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.6.5, the laptop assistant.
+            --notes "Jarvis 1.6.6, the laptop assistant.
+
+          The dashboard hero now uses the face from his reference image, cut out of the picture he sent and
+          placed inside the same soft ring, with the J emblem left in the side rail.
+
+          Everything from 1.6.5 is here: several questions run at once, every answer stays under its own
+          question, a tool that hangs gives up after 30 seconds, replies are drawn as plain text, and opening
+          an app or a site answers immediately.
 
           It works on several things at once: ask three or four questions in a row, or start a YouTube search
           and ask something else while it is still looking. Every answer stays under its own question, even when

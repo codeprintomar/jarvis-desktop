@@ -9,9 +9,10 @@ only a light glow on the gauges and the active rail item.
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 
 from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PyQt5.QtGui import QColor, QFont, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPlainTextEdit, QPushButton, QSizePolicy,
                              QToolButton, QVBoxLayout, QWidget)
@@ -20,6 +21,21 @@ import assistant
 import config as config_module
 import icons
 import theme
+
+
+def hero_pixmap(size: int = 132):
+    """The face from his reference, cut out of the picture he sent.
+
+    Falls back to the app emblem when the picture is not in the build, so the
+    dashboard can never come up with an empty hole.
+    """
+    path = Path(__file__).resolve().parent / "assets" / "hero.png"
+    if path.exists():
+        pixmap = QPixmap(str(path))
+        if not pixmap.isNull():
+            return pixmap.scaled(size, size, Qt.KeepAspectRatio,
+                                 Qt.SmoothTransformation)
+    return icons.logo_round_pixmap(size)
 
 
 def _relative(when: str) -> str:
@@ -252,9 +268,9 @@ class Dashboard(QWidget):
         layout.addStretch(1)
 
         logo = QLabel()
-        logo.setFixedSize(128, 128)
+        logo.setFixedSize(132, 132)
         logo.setAlignment(Qt.AlignCenter)
-        logo.setPixmap(icons.logo_round_pixmap(128))
+        logo.setPixmap(hero_pixmap(132))
         layout.addWidget(logo, 0, Qt.AlignHCenter)
 
         name = QLabel("Jarvis")
