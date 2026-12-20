@@ -73,11 +73,52 @@ class TelegramBridge(threading.Thread):
         self.config.set("telegram_blocked", sorted(self.blocked))
         self.config.save()
 
+    # -------------------------------------------------------------- attempts
+    def attempts(self) -> list:
+        return [item for item in (self.config.get("telegram_pending") or [])
+                if isinstance(item, dict)]
+
+    def _note_attempt(self, chat: str, label: str) -> None:
+        """Remember every chat that ever knocked, so the list is never empty."""
+        import datetime
+        items = self.attempts()
+        status = ("approved" if str(chat) == str(self.chat_id)
+                  else "blocked" if str(chat) in self.blocked else "pending")
+        for item in items:
+            if str(item.get("chat_id")) == str(chat):
+                item.update({"label": label or item.get("label", ""),
+                             "status": status,
+                             "at": datetime.datetime.now().isoformat(timespec="seconds")})
+                break
+        else:
+            items.append({"chat_id": str(chat), "label": label or "",
+                          "status": status,
+                          "at": datetime.datetime.now().isoformat(timespec="seconds")})
+        self.config.set("telegram_pending", items[-40:])
+        self.config.save()
+        log(f"telegram attempt: chat={chat} label={label!r} status={status}")
+
+    def approve(self, chat: str) -> None:
+        """The owner said yes from the window: bind it, even if it was refused."""
+        self.blocked.discard(str(chat))
+        self.config.set("telegram_blocked", sorted(self.blocked))
+        self._bind(chat)
+        self._note_attempt(chat, "")
+        send(self.token, chat, "تمام، ربطت الشات ده بجارفيس. ابعت سؤالك.")
+
+    def reject(self, chat: str) -> None:
+        """An explicit no: only this blocks a chat."""
+        self._block(chat)
+        self._note_attempt(chat, "")
+        send(self.token, chat, "الشات ده مرفوض من صاحب اللابتوب.")
+
     def _handle(self, chat: str, text: str, label: str = "") -> None:
         """One incoming message: pair, refuse, or answer. Never auto-trusts."""
+        self._note_attempt(chat, label)
         if not self.chat_id:
             if chat in self.blocked:
-                send(self.token, chat, "الشات ده مرفوض.")
+                send(self.token, chat, "الشات ده مرفوض. صاحبه يقدر يوافق عليه من "
+                                       "إعدادات جارفيس على اللابتوب.")
                 return
             approved = False
             try:
@@ -85,16 +126,17 @@ class TelegramBridge(threading.Thread):
             except Exception as exc:
                 log(f"telegram approval failed: {exc}")
             if approved:
-                self._bind(chat)
-                send(self.token, chat, "تمام، ربطت الشات ده بجارفيس. ابعت سؤالك.")
+                self.approve(chat)
             else:
-                self._block(chat)
-                send(self.token, chat, "مقدرتش أربط الشات ده. جارفيس بيرفض أي شات "
-                                       "من غير موافقة صاحب اللابتوب.")
+                # Ignoring the question is not a refusal: the chat stays pending
+                # and can be approved later from the settings list.
+                send(self.token, chat, "وصلت رسالتك، بس محتاجة موافقة عمر على "
+                                       "اللابتوب الأول. لو مظهرش عنده، يقدر يوافق "
+                                       "عليك من الإعدادات ← تيليجرام.")
             return
         if chat != self.chat_id:
-            self._block(chat)
-            send(self.token, chat, "الشات ده مش مربوط بجارفيس.")
+            send(self.token, chat, "الشات ده مش مربوط بجارفيس. صاحبه يقدر يوافق عليه "
+                                   "من إعدادات جارفيس على اللابتوب.")
             return
         if text in ("/start", "/help"):
             send(self.token, chat, "أنا جارفيس على اللابتوب. ابعت سؤالك.")

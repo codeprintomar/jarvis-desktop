@@ -406,6 +406,7 @@ class PairDialog(QDialog):
     def __init__(self, chat_id: str, label: str, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("شات تليجرام جديد")
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setMinimumWidth(440)
         self.setStyleSheet(theme.QSS)
         self.setLayoutDirection(Qt.RightToLeft)
@@ -417,8 +418,10 @@ class PairDialog(QDialog):
         title.setStyleSheet("font-size:16px; font-weight:700;")
         layout.addWidget(title)
 
-        body = QLabel(f"الاسم: {label}\nالشات: {chat_id}\n\nلو ده انت، وافق وهيبقى ده "
-                      "الشات الوحيد المسموح. لو مش انت، ارفضه وخلاص.")
+        body = QLabel(f"الاسم: {label}\nالشات: {chat_id}\n\nلو ده انت، اضغط «أيوه ده أنا» "
+                      "وهيبقى ده الشات الوحيد المسموح. لو مش انت، ارفضه.\n"
+                      "لو قفلت الرسالة من غير ما ترد، الشات بيفضل مستني موافقة وممكن "
+                      "توافق عليه بعدين من الإعدادات ← تيليجرام.")
         body.setWordWrap(True)
         body.setStyleSheet("font-size:12px;")
         layout.addWidget(body)
@@ -568,17 +571,15 @@ class SettingsDialog(QDialog):
         card.addWidget(self.calendar)
         card.addWidget(self.telegram)
         chat_id = str(cfg.get("telegram_chat_id") or "").strip()
-        chat_row = QHBoxLayout()
         self.chat_label = QLabel("الشات المسموح: " + (chat_id or "لسه مفيش — ابعت للبوت "
-                                                      "وبعدها وافق هنا"))
+                                                      "وبعدها وافق من هنا"))
         self.chat_label.setObjectName("Hint")
         self.chat_label.setWordWrap(True)
-        revoke = QPushButton("افصل الشات")
-        revoke.setEnabled(bool(chat_id))
-        revoke.clicked.connect(self._revoke_chat)
-        chat_row.addWidget(self.chat_label, 1)
-        chat_row.addWidget(revoke)
-        card.addLayout(chat_row)
+        card.addWidget(self.chat_label)
+        self.telegram_rows = QVBoxLayout()
+        self.telegram_rows.setSpacing(6)
+        card.addLayout(self.telegram_rows)
+        self._fill_telegram_rows()
 
         card = self._card(layout, "اختصار الكلام", "امسك الزراير واتكلم، وسيبها لما تخلص.")
         self.hotkey_talk = QLineEdit(cfg.get("hotkey_talk", "Ctrl+Alt"))
@@ -707,6 +708,68 @@ class SettingsDialog(QDialog):
         self.cfg.set("gemini_key", self.gemini.text().strip())
         self.cfg.set("groq_key", self.groq.text().strip())
         self.cfg.set("provider", self.provider.currentData())
+
+    def _fill_telegram_rows(self) -> None:
+        """Every chat that ever wrote, with approve and reject next to it."""
+        while self.telegram_rows.count():
+            item = self.telegram_rows.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        attempts = [item for item in (self.cfg.get("telegram_pending") or [])
+                    if isinstance(item, dict)]
+        bound = str(self.cfg.get("telegram_chat_id") or "").strip()
+        if not attempts:
+            empty = QLabel("لسه مفيش شات جرّب يكلم البوت. ابعت /start للبوت من تليجرام.")
+            empty.setObjectName("Hint")
+            empty.setWordWrap(True)
+            self.telegram_rows.addWidget(empty)
+            return
+        words = {"pending": "مستني موافقة", "approved": "مقبول", "blocked": "مرفوض"}
+        for attempt in reversed(attempts[-8:]):
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(6)
+            status = attempt.get("status") or "pending"
+            when = str(attempt.get("at") or "").replace("T", " ")[:16]
+            text = (f"{attempt.get('label') or 'بدون اسم'} • {attempt.get('chat_id')} • "
+                    f"{when} • {words.get(status, status)}")
+            label = QLabel(text)
+            label.setObjectName("Hint")
+            label.setWordWrap(True)
+            row_layout.addWidget(label, 1)
+            if status != "approved" or str(attempt.get("chat_id")) != bound:
+                yes = QPushButton("وافق")
+                yes.clicked.connect(
+                    lambda _=False, c=attempt.get("chat_id"): self._approve(c))
+                row_layout.addWidget(yes)
+            if status != "blocked":
+                no = QPushButton("ارفض")
+                no.clicked.connect(
+                    lambda _=False, c=attempt.get("chat_id"): self._reject(c))
+                row_layout.addWidget(no)
+            self.telegram_rows.addWidget(row)
+
+    def _host(self):
+        parent = self.parent()
+        return parent if hasattr(parent, "approve_telegram") else None
+
+    def _approve(self, chat_id) -> None:
+        host = self._host()
+        if host is not None:
+            host.approve_telegram(chat_id)
+        self.cfg.load()
+        self.chat_label.setText("الشات المسموح: " +
+                                str(self.cfg.get("telegram_chat_id") or "—"))
+        self._fill_telegram_rows()
+
+    def _reject(self, chat_id) -> None:
+        host = self._host()
+        if host is not None:
+            host.reject_telegram(chat_id)
+        self.cfg.load()
+        self._fill_telegram_rows()
 
     def _open_data_dir(self) -> None:
         try:
@@ -1144,6 +1207,42 @@ class MainWindow(QWidget):
         except Exception as exc:
             log(f"telegram bridge failed: {exc}")
 
+    def _mark_attempt(self, chat_id: str, status: str) -> None:
+        items = [item for item in (self.cfg.get("telegram_pending") or [])
+                 if isinstance(item, dict)]
+        for item in items:
+            if str(item.get("chat_id")) == str(chat_id):
+                item["status"] = status
+                break
+        self.cfg.set("telegram_pending", items)
+        self.cfg.save()
+
+    def approve_telegram(self, chat_id: str) -> None:
+        """The owner said yes: bind the chat, even if it was refused before."""
+        bridge = getattr(self, "telegram", None)
+        if bridge is not None:
+            bridge.approve(chat_id)
+        else:
+            self.cfg.set("telegram_chat_id", str(chat_id))
+            blocked = [c for c in (self.cfg.get("telegram_blocked") or [])
+                       if str(c) != str(chat_id)]
+            self.cfg.set("telegram_blocked", blocked)
+            self._mark_attempt(chat_id, "approved")
+        self.add_message(f"وافقت على شات تليجرام {chat_id}.", "tool")
+        self._start_telegram()
+
+    def reject_telegram(self, chat_id: str) -> None:
+        bridge = getattr(self, "telegram", None)
+        if bridge is not None:
+            bridge.reject(chat_id)
+        else:
+            blocked = set(str(c) for c in (self.cfg.get("telegram_blocked") or []))
+            blocked.add(str(chat_id))
+            self.cfg.set("telegram_blocked", sorted(blocked))
+            self._mark_attempt(chat_id, "blocked")
+        self.add_message(f"رفضت شات تليجرام {chat_id}.", "tool")
+        self._start_telegram()
+
     def ask_owner_chat(self, chat_id: str, label: str) -> bool:
         """Ask inside the window whether this Telegram chat is really his."""
         if self.headless:
@@ -1153,7 +1252,12 @@ class MainWindow(QWidget):
 
         def show() -> None:
             self.show_window()
+            self.raise_()
+            self.activateWindow()
+            QApplication.alert(self, 0)          # flash the taskbar button
             dialog = PairDialog(chat_id, label, self)
+            dialog.raise_()
+            dialog.activateWindow()
             holder["ok"] = dialog.exec_() == QDialog.Accepted
             event.set()
 

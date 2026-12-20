@@ -983,17 +983,37 @@ def test_security() -> None:
     bridge.token = "test"
     bridge._handle("999", "مرحبا", "غريب")
     check("an unknown chat is not paired", bridge.chat_id == "", bridge.chat_id)
-    check("an unknown chat is remembered as refused", "999" in bridge.blocked, str(bridge.blocked))
-    check("the stranger gets a refusal",
-          bool(sent) and ("مرفوض" in sent[-1][1] or "مقدرتش" in sent[-1][1]),
-          str(sent[-1:])[:90])
+    check("ignoring the question does not block the chat", "999" not in bridge.blocked,
+          str(bridge.blocked))
+    check("the attempt is remembered as pending",
+          any(str(item.get("chat_id")) == "999" and item.get("status") == "pending"
+              for item in cfg.get("telegram_pending") or []), str(cfg.get("telegram_pending"))[:90])
+    check("the stranger is told it is waiting for approval",
+          bool(sent) and "موافقة" in sent[-1][1], str(sent[-1:])[:90])
+    bridge.approve("999")
+    check("the owner can approve a pending chat later", bridge.chat_id == "999", bridge.chat_id)
+    bridge.reject("999")
+    check("an explicit rejection blocks it", "999" in bridge.blocked, str(bridge.blocked))
+
+    cfg.set("telegram_chat_id", "")            # a fresh laptop, nothing paired yet
+    cfg.set("telegram_blocked", [])
+    cfg.save()
+    # a chat blocked by an older build must still be approvable from the list
+    cfg.set("telegram_blocked", ["777"])
+    cfg.set("telegram_pending", [])
+    cfg.save()
+    seeded = config.Config()
+    check("a chat blocked by an old build shows up in the list",
+          any(str(item.get("chat_id")) == "777" for item in
+              (seeded.get("telegram_pending") or [])), str(seeded.get("telegram_pending"))[:90])
 
     approved = telegram_bridge.TelegramBridge(cfg, lambda text: "رد", lambda chat, label: True)
     approved.token = "test"
     approved._handle("555", "أهلاً", "عمر")
     check("an approved chat is paired", approved.chat_id == "555", approved.chat_id)
     approved._handle("666", "أنا كمان", "حد تاني")
-    check("a second chat is refused", approved.chat_id == "555" and "666" in approved.blocked,
+    check("a second chat cannot take over the paired one",
+          approved.chat_id == "555" and "666" not in approved.blocked,
           str(approved.blocked))
 
     answered = []

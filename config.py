@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.9"
+VERSION = "1.5.10"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -34,6 +34,7 @@ DEFAULTS = {
     "telegram_token": "",
     "telegram_chat_id": "",
     "telegram_blocked": [],
+    "telegram_pending": [],
     "telegram_enabled": True,
     "eleven_key": "",
     "eleven_voice_id": "JBFqnCBsd6RMkjVDRZzb",
@@ -172,6 +173,30 @@ class Config:
         except Exception:                       # never stop the program for this
             pass
         self.load()
+        self._seed_telegram_attempts()
+
+    def _seed_telegram_attempts(self) -> None:
+        """Older builds blocked a first-time chat outright.
+
+        Those chats have to show up in the settings list so the owner can approve
+        his own chat without waiting for it to write again.
+        """
+        try:
+            items = [item for item in (self.data.get("telegram_pending") or [])
+                     if isinstance(item, dict)]
+            known = {str(item.get("chat_id")) for item in items}
+            changed = False
+            for chat in (self.data.get("telegram_blocked") or []):
+                if str(chat) in known:
+                    continue
+                items.append({"chat_id": str(chat), "label": "",
+                              "status": "blocked", "at": ""})
+                changed = True
+            if changed:
+                self.data["telegram_pending"] = items[-40:]
+                self.save()
+        except Exception:
+            pass
 
     def load(self) -> None:
         stored = _read_json(config_path(), {})

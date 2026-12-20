@@ -164,7 +164,7 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.5.9, the laptop assistant.
+            --notes "Jarvis 1.5.10, the laptop assistant.
 
           Fix: the whole program now runs with UTF-8 as the locale encoding, so a message containing an Arabic
           comma can no longer break the request path on a Windows machine set to an Arabic code page.
