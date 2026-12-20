@@ -896,8 +896,8 @@ class MainWindow(QWidget):
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
-        self.setMinimumSize(900, 600)
-        self.resize(1080, 720)
+        self.setMinimumSize(1040, 660)
+        self.resize(1240, 800)
         self._build()
         self.status_label.setText(self._ready_text())
         self._place_window()
@@ -938,11 +938,13 @@ class MainWindow(QWidget):
         self.tools_page = self._build_tools_page()
         self.files_page = self._build_files_page()
         self.apps_page = self._build_apps_page()
+        self.automation_page = self._build_automation_page()
         self.about_page = self._build_about_page()
 
         outer.addWidget(self._build_rail())
         pages = [self.dashboard_page, self.chat_page, self.tools_page,
-                 self.files_page, self.apps_page, self.about_page]
+                 self.files_page, self.apps_page, self.automation_page,
+                 self.about_page]
         for page in pages:
             if page is not None:
                 self.stack.addWidget(page)
@@ -975,10 +977,12 @@ class MainWindow(QWidget):
         self._rail_buttons = []
         entries = [("لوحة التحكم", icons.grid_icon(28), 0),
                    ("الشات", icons.chat_icon(28), 1),
+                   ("التحكم بالصوت", icons.mic_icon(28), 1),
                    ("الأدوات", icons.gear_icon(28), 2),
                    ("الملفات", icons.monitor_icon(28), 3),
                    ("البرامج", icons.monitor_icon(28), 4),
-                   ("حول", icons.chat_icon(28), 5)]
+                   ("الأتمتة", icons.send_icon(28), 5),
+                   ("حول", icons.chat_icon(28), 6)]
         for text, icon, index in entries:
             button = QPushButton(text)
             button.setObjectName("RailItem")
@@ -996,6 +1000,19 @@ class MainWindow(QWidget):
             self._rail_buttons.append(button)
 
         layout.addStretch(1)
+        version_card = QFrame()
+        version_card.setObjectName("Card")
+        version_layout = QVBoxLayout(version_card)
+        version_layout.setContentsMargins(10, 8, 10, 8)
+        version_layout.setSpacing(2)
+        version_name = QLabel(f"Jarvis v{VERSION}")
+        version_name.setObjectName("Hint")
+        version_line = QLabel("دائماً معاك")
+        version_line.setObjectName("Time")
+        version_layout.addWidget(version_name)
+        version_layout.addWidget(version_line)
+        layout.addWidget(version_card)
+
         settings = QPushButton("الإعدادات")
         settings.setObjectName("RailItem")
         settings.setIcon(icons.gear_icon(28))
@@ -1189,6 +1206,19 @@ class MainWindow(QWidget):
             self.apps_label.setText(assistant.open_apps(12))
         except Exception as exc:
             self.apps_label.setText(f"مش قادر أشوف البرامج: {exc}")
+
+    def _build_automation_page(self) -> QWidget:
+        page, layout = self._simple_page("الأتمتة")
+        hint = QLabel("هنا هيبقى فيه إجراءات متسلسلة تتسجل مرة وتشتغل بضغطة: "
+                      "افتح VS Code، شغّل المشروع، جهّز بيئة الشغل. لسه بتتبني.")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        ask = QPushButton("قوللي الخطوات اللي عايزها دلوقتي")
+        ask.clicked.connect(lambda: (self.show_chat(), self.input.setFocus()))
+        layout.addWidget(ask, 0, Qt.AlignLeft)
+        layout.addStretch(1)
+        return page
 
     def _build_about_page(self) -> QWidget:
         page, layout = self._simple_page("حول")

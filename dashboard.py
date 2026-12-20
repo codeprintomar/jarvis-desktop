@@ -1,8 +1,10 @@
-"""The dashboard: one screen that shows the machine, the day, and the work.
+"""The dashboard: the shape of the reference he sent, in the app's own colours.
 
-Same structure as the reference he sent - side rail, main column, right column of
-cards - but built flat and calm in the CodePrint palette so it stays quick on a
-4 GB laptop: no avatar art, no animation, only a light glow on the gauges.
+Left rail with labelled items, a hero column with the name and the listening
+button, and a grid of cards: System Status, Quick Actions, Today, Recent
+Activity, Features, Quick Note. Everything is a plain Qt widget drawn with one
+stylesheet, so it stays quick on a 4 GB laptop: no avatar art, no animation,
+only a light glow on the gauges and the active rail item.
 """
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ import datetime
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen
-from PyQt5.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPlainTextEdit, QPushButton, QSizePolicy,
                              QVBoxLayout, QWidget)
 
@@ -21,7 +23,6 @@ import theme
 
 
 def _relative(when: str) -> str:
-    """'من ٥ دقايق' from a stored 'YYYY-MM-DD HH:MM' stamp."""
     try:
         stamp = datetime.datetime.strptime((when or "").strip()[:16], "%Y-%m-%d %H:%M")
     except Exception:
@@ -38,14 +39,14 @@ def _relative(when: str) -> str:
 
 
 class Gauge(QWidget):
-    """A ring with the percentage in the middle and a label under it."""
+    """A ring with the percentage in the middle and the label under it."""
 
     def __init__(self, label: str, color: str, parent=None) -> None:
         super().__init__(parent)
         self.label = label
         self.color = QColor(color)
         self.value = None
-        self.setMinimumSize(112, 126)
+        self.setMinimumSize(104, 118)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_value(self, value) -> None:
@@ -55,17 +56,14 @@ class Gauge(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        side = min(self.width(), self.height() - 26)
-        box = QRectF((self.width() - side) / 2.0, 4, side, side)
+        side = min(self.width(), self.height() - 24)
+        box = QRectF((self.width() - side) / 2.0, 2, side, side)
         thickness = max(6.0, side * 0.09)
 
-        # the track
         painter.setPen(QPen(QColor(theme.PANEL_3), thickness, Qt.SolidLine, Qt.RoundCap))
         painter.drawArc(box.adjusted(thickness / 2, thickness / 2,
                                      -thickness / 2, -thickness / 2), 0, 360 * 16)
-
         if self.value is not None:
-            # a soft glow under the ring, then the ring itself
             glow = QColor(self.color)
             glow.setAlpha(70)
             painter.setPen(QPen(glow, thickness * 1.8, Qt.SolidLine, Qt.RoundCap))
@@ -80,7 +78,7 @@ class Gauge(QWidget):
             text = "—"
 
         font = QFont(theme.FONT)
-        font.setPixelSize(max(15, int(side * 0.24)))
+        font.setPixelSize(max(14, int(side * 0.24)))
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(theme.TEXT))
@@ -90,8 +88,39 @@ class Gauge(QWidget):
         caption.setPixelSize(11)
         painter.setFont(caption)
         painter.setPen(QColor(theme.MUTED))
-        painter.drawText(QRectF(0, box.bottom() + 4, self.width(), 18),
+        painter.drawText(QRectF(0, box.bottom() + 2, self.width(), 18),
                          Qt.AlignHCenter | Qt.AlignTop, self.label)
+        painter.end()
+
+
+class Waveform(QWidget):
+    """A still waveform: the same idea as the reference, without animation."""
+
+    HEIGHTS = [8, 14, 22, 30, 18, 26, 34, 20, 12, 24, 32, 26, 16, 22, 30, 18,
+               10, 20, 28, 16, 12, 22, 30, 20]
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(40)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.active = False
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        color = QColor(theme.ACCENT if not self.active else theme.OK)
+        bars = len(self.HEIGHTS)
+        gap = 4
+        width = max(2.0, (self.width() - gap * (bars - 1)) / bars)
+        x = 0.0
+        for height in self.HEIGHTS:
+            shade = QColor(color)
+            shade.setAlpha(200 if height > 22 else 140)
+            painter.setBrush(shade)
+            painter.drawRoundedRect(QRectF(x, (self.height() - height) / 2.0, width, height),
+                                    width / 2.0, width / 2.0)
+            x += width + gap
         painter.end()
 
 
@@ -115,19 +144,24 @@ class Card(QFrame):
         self.header.addWidget(widget)
 
 
-class RailItem(QPushButton):
+class RailButton(QPushButton):
     def __init__(self, text: str, icon, active: bool = False, parent=None) -> None:
         super().__init__(text, parent)
         self.setObjectName("RailItemActive" if active else "RailItem")
         self.setIcon(icon)
-        self.setIconSize(self.iconSize().expandedTo(self.iconSize()))
+        self.setIconSize(self.iconSize())
         self.setCheckable(True)
         self.setChecked(active)
+        self.setFixedHeight(40)
+        self.setLayoutDirection(Qt.RightToLeft)
+        small = self.font()
+        small.setPixelSize(11)
+        self.setFont(small)
         self.setCursor(Qt.PointingHandCursor)
 
 
 class Dashboard(QWidget):
-    """The dashboard page: machine, day, and work, laid out like the reference."""
+    """The dashboard page: hero, gauges, today, activity, shortcuts, note."""
 
     def __init__(self, cfg, parent=None) -> None:
         super().__init__(parent)
@@ -138,90 +172,110 @@ class Dashboard(QWidget):
         self._snapshot = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(14, 10, 14, 14)
+        root.setSpacing(10)
         root.addWidget(self._build_topbar())
-
-        body = QHBoxLayout()
-        body.setContentsMargins(14, 14, 14, 14)
-        body.setSpacing(14)
-        body.addWidget(self._build_main(), 3)
-        body.addWidget(self._build_side(), 2)
-        holder = QWidget()
-        holder.setLayout(body)
-        root.addWidget(holder, 1)
+        content = QHBoxLayout()
+        content.setSpacing(14)
+        content.addWidget(self._build_hero(), 2)
+        content.addLayout(self._build_grid(), 5)
+        root.addLayout(content, 1)
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.refresh)
         self._timer.start(2000)
         self.refresh()
 
-    # ------------------------------------------------------------- pieces
+    # ----------------------------------------------------------------- topbar
     def _build_topbar(self) -> QWidget:
         bar = QWidget()
-        bar.setObjectName("Header")
-        bar.setFixedHeight(56)
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 8, 16, 8)
-        row.setSpacing(10)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(8)
 
-        title = QLabel("Jarvis")
-        title.setObjectName("Title")
-        row.addWidget(title)
-        self.status_chip = QLabel("متصل")
-        self.status_chip.setObjectName("ChipAccent")
-        row.addWidget(self.status_chip)
-        row.addStretch(1)
-        version = QLabel(f"v{config_module.VERSION}")
-        version.setObjectName("Chip")
-        row.addWidget(version)
-        settings = QPushButton()
-        settings.setObjectName("Icon")
-        settings.setIcon(icons.gear_icon(28))
-        settings.setFixedSize(34, 34)
-        settings.setToolTip("الإعدادات")
-        settings.clicked.connect(self._open_settings)
-        row.addWidget(settings)
+        self.state_chip = QLabel("●  متصل")
+        self.state_chip.setObjectName("ChipOk")
+        layout.addWidget(self.state_chip)
+
+        self.front_chip = QLabel("")
+        self.front_chip.setObjectName("Hint")
+        layout.addWidget(self.front_chip)
+        layout.addStretch(1)
+
+        self.sound_button = QPushButton("🔊")
+        self.sound_button.setObjectName("Ghost")
+        self.sound_button.setFixedSize(34, 30)
+        self.sound_button.setToolTip("الصوت")
+        self.sound_button.clicked.connect(self._toggle_sound)
+        layout.addWidget(self.sound_button)
+
+        gear = QPushButton("⚙")
+        gear.setObjectName("Ghost")
+        gear.setFixedSize(34, 30)
+        gear.setToolTip("الإعدادات")
+        gear.clicked.connect(self._open_settings)
+        layout.addWidget(gear)
         return bar
 
-    def _build_rail_old(self) -> QWidget:
-        rail = QFrame()
-        rail.setObjectName("Sidebar")
-        rail.setFixedWidth(168)
-        layout = QVBoxLayout(rail)
-        layout.setContentsMargins(10, 12, 10, 12)
-        layout.setSpacing(6)
+    def _toggle_sound(self) -> None:
+        muted = not bool(self.cfg.get("muted"))
+        self.cfg.set("muted", muted)
+        self.sound_button.setText("🔇" if muted else "🔊")
+        self.sound_button.setToolTip("الصوت مقفول" if muted else "الصوت")
+
+    def _open_settings(self) -> None:
+        host = self.parent()
+        if hasattr(host, "open_settings"):
+            host.open_settings()
+
+    # ------------------------------------------------------------------ hero
+    def _build_hero(self) -> QWidget:
+        hero = QFrame()
+        hero.setObjectName("Card")
+        layout = QVBoxLayout(hero)
+        layout.setContentsMargins(16, 22, 16, 16)
+        layout.setSpacing(10)
+        layout.addStretch(1)
 
         logo = QLabel()
-        logo.setObjectName("SidebarLogo")
-        logo.setFixedSize(42, 42)
+        logo.setFixedSize(128, 128)
         logo.setAlignment(Qt.AlignCenter)
-        logo.setPixmap(icons.logo_pixmap(42))
+        logo.setPixmap(icons.logo_round_pixmap(128))
         layout.addWidget(logo, 0, Qt.AlignHCenter)
-        layout.addSpacing(6)
 
-        items = [("لوحة التحكم", icons.grid_icon(28), True, None),
-                 ("المهام النهاردة", icons.chat_icon(28), False, "وريني مهام النهاردة"),
-                 ("بحث ذكي", icons.monitor_icon(28), False, "ابحث عن "),
-                 ("ملف وورد", icons.send_icon(28), False, "اعمل ملف وورد فيه "),
-                 ("الملفات", icons.gear_icon(28), False, "__files__"),
-                 ("الإعدادات", icons.gear_icon(28), False, "__settings__")]
-        for text, icon, active, action in items:
-            button = RailItem(text, icon, active)
-            button.setFixedHeight(40)
-            button.setLayoutDirection(Qt.RightToLeft)
-            if action:
-                button.clicked.connect(
-                    lambda _=False, a=action: self._rail_action(a))
-            layout.addWidget(button)
+        name = QLabel("Jarvis")
+        name.setObjectName("DialogTitle")
+        name.setAlignment(Qt.AlignCenter)
+        layout.addWidget(name)
+
+        subtitle = QLabel("إزاي أقدر أساعدك النهاردة؟")
+        subtitle.setObjectName("Hint")
+        subtitle.setAlignment(Qt.AlignCenter)
+        layout.addWidget(subtitle)
+
+        self.wave = Waveform()
+        layout.addWidget(self.wave)
+
+        self.listen_button = QPushButton("🎙  بسمعك… قول «يا جارفيس»")
+        self.listen_button.setObjectName("Primary")
+        self.listen_button.setMinimumHeight(46)
+        self.listen_button.clicked.connect(self._start_listening)
+        layout.addWidget(self.listen_button)
+
+        self.hero_status = QLabel("جاهز")
+        self.hero_status.setObjectName("Hint")
+        self.hero_status.setAlignment(Qt.AlignCenter)
+        self.hero_status.setWordWrap(True)
+        layout.addWidget(self.hero_status)
+
         layout.addStretch(1)
-        return rail
+        return hero
 
-    def _build_main(self) -> QWidget:
-        column = QWidget()
-        layout = QVBoxLayout(column)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
+    # ------------------------------------------------------------------ grid
+    def _build_grid(self) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setSpacing(14)
+        grid.setContentsMargins(0, 0, 0, 0)
 
         # system status
         status = Card("حالة الجهاز")
@@ -229,14 +283,36 @@ class Dashboard(QWidget):
         self.ram_gauge = Gauge("الرام", theme.OK)
         self.gpu_gauge = Gauge("الكارت", theme.ACCENT_2)
         gauges = QHBoxLayout()
-        gauges.setSpacing(6)
+        gauges.setSpacing(4)
         for gauge in (self.cpu_gauge, self.ram_gauge, self.gpu_gauge):
             gauges.addWidget(gauge)
         status.body.addLayout(gauges)
         self.temp_row = QLabel("…")
         self.temp_row.setObjectName("Hint")
+        self.temp_row.setWordWrap(True)
         status.body.addWidget(self.temp_row)
-        layout.addWidget(status)
+        status.body.addStretch(1)
+        grid.addWidget(status, 0, 0)
+
+        # quick actions
+        quick = Card("إجراءات سريعة")
+        actions = QGridLayout()
+        actions.setSpacing(8)
+        entries = [("فتح VS Code", "افتح VS Code"),
+                   ("فتح المتصفح", "افتح المتصفح"),
+                   ("شغّل موسيقى", "شغّل سبوتيفاي"),
+                   ("لقطة شاشة", "خد لقطة شاشة وقوللي فيها إيه"),
+                   ("اقفل الجهاز", "اقفل الجهاز"),
+                   ("قائمة الطاقة", "أعد تشغيل الجهاز")]
+        for index, (label, prompt) in enumerate(entries):
+            button = QPushButton(label)
+            button.setMinimumHeight(44)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
+            actions.addWidget(button, index // 2, index % 2)
+        quick.body.addLayout(actions)
+        quick.body.addStretch(1)
+        grid.addWidget(quick, 0, 1)
 
         # today
         today = Card("النهاردة")
@@ -246,84 +322,77 @@ class Dashboard(QWidget):
         self.task_box = QVBoxLayout()
         self.task_box.setSpacing(4)
         today.body.addLayout(self.task_box)
-        layout.addWidget(today)
+        today.body.addStretch(1)
+        grid.addWidget(today, 1, 0)
 
-        # shortcuts
-        shortcuts = Card("اختصارات")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        for text, prompt in (("بحث ذكي", "ابحث عن "),
-                             ("مهام النهاردة", "وريني مهام النهاردة"),
-                             ("ملف وورد", "اعمل ملف وورد فيه "),
-                             ("حالة الجهاز", "الجهاز عامل إيه")):
-            button = QPushButton(text)
-            button.setMinimumHeight(52)
-            button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
-            row.addWidget(button)
-        shortcuts.body.addLayout(row)
-        layout.addWidget(shortcuts)
-
-        programs = Card("البرامج المفتوحة")
-        self.programs_label = QLabel("…")
-        self.programs_label.setObjectName("Hint")
-        self.programs_label.setWordWrap(True)
-        programs.body.addWidget(self.programs_label)
-        layout.addWidget(programs)
-        layout.addStretch(1)
-        return column
-
-    def _build_side(self) -> QWidget:
-        column = QWidget()
-        layout = QVBoxLayout(column)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-
+        # recent activity
         activity = Card("آخر الشغل")
         self.activity_box = QVBoxLayout()
         self.activity_box.setSpacing(6)
         activity.body.addLayout(self.activity_box)
-        layout.addWidget(activity, 3)
+        activity.body.addStretch(1)
+        grid.addWidget(activity, 1, 1)
 
+        # features
+        features = Card("المميزات")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        for label, prompt in (("بحث", "ابحث عن "),
+                              ("ملفات", "وريني الملفات اللي على الديسكتوب"),
+                              ("تقويم", "عندي إيه في التقويم النهاردة"),
+                              ("مهام", "وريني مهام النهاردة"),
+                              ("وورد", "اعمل ملف وورد فيه ")):
+            button = QPushButton(label)
+            button.setMinimumHeight(52)
+            button.setCursor(Qt.PointingHandCursor)
+            small = button.font()
+            small.setPixelSize(11)
+            button.setFont(small)
+            button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
+            row.addWidget(button)
+        features.body.addLayout(row)
+        features.body.addStretch(1)
+        grid.addWidget(features, 2, 0)
+
+        # quick note
         note = Card("ملاحظة سريعة")
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText("اكتب حاجة تفتكرها، وجارفيس يحفظها لك.")
-        self.note.setFixedHeight(84)
+        self.note.setFixedHeight(74)
         save = QPushButton("احفظ")
         save.setObjectName("Primary")
         save.clicked.connect(self._save_note)
         note.body.addWidget(self.note)
+        note.body.addStretch(1)
         note.body.addWidget(save)
-        layout.addWidget(note, 1)
-        layout.addStretch(1)
-        return column
+        grid.addWidget(note, 2, 1)
 
-    # -------------------------------------------------------------- actions
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        grid.setRowStretch(2, 1)
+        return grid
+
+    # --------------------------------------------------------------- actions
+    def _start_listening(self) -> None:
+        host = self.parent()
+        if hasattr(host, "show_chat"):
+            host.show_chat()
+        if hasattr(host, "start_listening"):
+            host.start_listening()
+
     def _ask(self, prompt: str) -> None:
         host = self.parent()
         if hasattr(host, "submit"):
             host.show_chat()
             host.show_window()
-            host.input.setText(prompt)
-            host.input.setFocus()
-            if not prompt.endswith(" "):
+            if prompt.endswith(" "):
+                host.input.setText(prompt)
+                host.input.setFocus()
+            else:
+                host.input.setText("")
                 host.submit(prompt)
-
-    def _rail_action(self, action: str) -> None:
-        if action == "__settings__":
-            self._open_settings()
-        elif action == "__files__":
-            import os
-            try:
-                os.startfile(str(config_module.data_dir()))
-            except Exception:
-                pass
-        else:
-            self._ask(action)
-
-    def _open_settings(self) -> None:
-        host = self.parent()
-        if hasattr(host, "open_settings"):
-            host.open_settings()
 
     def _save_note(self) -> None:
         text = self.note.toPlainText().strip()
@@ -357,51 +426,48 @@ class Dashboard(QWidget):
             parts.append(f"الرام {snap.get('ram_used', 0):.1f} من "
                          f"{snap.get('ram_total', 0):.1f} جيجا")
         if snap.get("disk_total"):
-            parts.append(f"فاضي على القرص {snap.get('disk_free', 0):.0f} جيجا")
-        if snap.get("front"):
-            parts.append(f"قدامك: {snap['front'][:40]}")
+            parts.append(f"فاضي {snap.get('disk_free', 0):.0f} جيجا")
         self.temp_row.setText("  •  ".join(parts) or "…")
 
-        self.date_label.setText(
-            datetime.datetime.now().strftime("%d %B %Y").replace(
-                datetime.datetime.now().strftime("%B"), self._month_name()))
+        today = datetime.date.today()
+        months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو",
+                  "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+        self.date_label.setText(f"{today.day} {months[today.month - 1]} {today.year}")
         self._fill_tasks()
         self._fill_activity()
         try:
-            self.programs_label.setText(assistant.open_apps(6))
-        except Exception:
-            self.programs_label.setText("مش قادر أشوف البرامج.")
-        try:
-            provider = self.cfg.get("provider", "auto")
             ready = bool((self.cfg.get("groq_key") or "").strip()
                          or (self.cfg.get("gemini_key") or "").strip())
-            self.status_chip.setText(("متصل • " + str(provider)) if ready else "محتاج مفتاح ⚙")
+            self.hero_status.setText("متصل وجاهز" if ready
+                                     else "محتاج مفتاح — افتح الإعدادات ⚙")
+            self.state_chip.setText("●  متصل" if ready else "●  محتاج مفتاح")
+            self.state_chip.setObjectName("ChipOk" if ready else "ChipWarn")
+            self.state_chip.setStyleSheet("")
+            self.state_chip.style().unpolish(self.state_chip)
+            self.state_chip.style().polish(self.state_chip)
+            front = (snap.get("front") or "").strip()
+            self.front_chip.setText(f"قاعد على {front}" if front else "")
         except Exception:
             pass
-
-    def _month_name(self) -> str:
-        months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو",
-                  "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
-        return months[datetime.date.today().month - 1]
 
     def _fill_tasks(self) -> None:
         while self.task_box.count():
             item = self.task_box.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
-        tasks = []
         try:
             tasks = assistant.today_tasks(self.cfg)
         except Exception:
             tasks = []
         if not tasks:
-            hint = QLabel("مفيش مهام متسجلة للنهاردة — قوللي «ضيف مهمة» وأنا أسجّلها.")
+            hint = QLabel("مفيش مهام مسجلة للنهاردة.")
             hint.setObjectName("Hint")
             hint.setWordWrap(True)
             self.task_box.addWidget(hint)
             return
-        for task in tasks:
+        for task in tasks[:4]:
             mark = "☑" if task.get("done") else "☐"
             label = QLabel(f"{mark}  {task.get('title', '')}")
             label.setObjectName("Hint" if task.get("done") else "")
@@ -412,9 +478,10 @@ class Dashboard(QWidget):
             item = self.activity_box.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         try:
-            recent = config_module.recent_activity(5)
+            recent = config_module.recent_activity(3)
         except Exception:
             recent = []
         if not recent:

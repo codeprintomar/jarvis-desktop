@@ -113,5 +113,30 @@ def logo_pixmap(size: int = 64) -> QPixmap:
     return pixmap
 
 
+def logo_round_pixmap(size: int = 128) -> QPixmap:
+    """The emblem on the dashboard hero: a ring, a soft fill and the letter."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    ring = QColor(theme.ACCENT)
+    ring.setAlpha(90)
+    painter.setPen(QPen(ring, max(2.0, size * 0.025)))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawEllipse(QRectF(1, 1, size - 2, size - 2))
+    inner = QColor(theme.ACCENT)
+    inner.setAlpha(38)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(inner)
+    inset = size * 0.16
+    painter.drawEllipse(QRectF(inset, inset, size - inset * 2, size - inset * 2))
+    painter.setPen(QColor("#ffffff"))
+    font = QFont("Segoe UI", int(size * 0.34), QFont.Bold)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, "J")
+    painter.end()
+    return pixmap
+
+
 def logo_icon(size: int = 64) -> QIcon:
     return QIcon(logo_pixmap(size))

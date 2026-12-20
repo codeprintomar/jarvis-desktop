@@ -146,6 +146,22 @@ QPushButton#Rail:checked {{
     font-size: 11px;
     padding: 3px 9px;
 }}
+#ChipOk {{
+    background: rgba(61, 220, 151, 0.12);
+    border: 1px solid rgba(61, 220, 151, 0.4);
+    border-radius: 10px;
+    color: {OK};
+    font-size: 11px;
+    padding: 3px 10px;
+}}
+#ChipWarn {{
+    background: rgba(255, 180, 84, 0.12);
+    border: 1px solid rgba(255, 180, 84, 0.4);
+    border-radius: 10px;
+    color: #ffb454;
+    font-size: 11px;
+    padding: 3px 10px;
+}}
 #ChipAccent {{
     background: rgba(79, 124, 255, 0.16);
     border: 1px solid rgba(79, 124, 255, 0.45);
@@ -293,6 +309,16 @@ QPushButton#Primary:hover {{
 QPushButton#Primary:disabled {{
     background: {PANEL_2};
     color: {MUTED};
+}}
+QPushButton#Ghost {{
+    background: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 2px;
+    font-size: 13px;
+}}
+QPushButton#Ghost:hover {{
+    background: {PANEL_2};
 }}
 QPushButton#Icon {{
     padding: 7px;
