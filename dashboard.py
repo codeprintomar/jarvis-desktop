@@ -73,7 +73,7 @@ class Gauge(QWidget):
             painter.drawArc(box.adjusted(thickness / 2, thickness / 2,
                                          -thickness / 2, -thickness / 2),
                             90 * 16, -int(360 * 16 * self.value / 100.0))
-            text = f"{self.value:.0f}%"
+            text = "<1%" if 0 < self.value < 1 else f"{self.value:.0f}%"
         else:
             text = "—"
 
@@ -335,21 +335,22 @@ class Dashboard(QWidget):
 
         # features
         features = Card("المميزات")
-        row = QHBoxLayout()
+        row = QGridLayout()
         row.setSpacing(8)
-        for label, prompt in (("بحث", "ابحث عن "),
-                              ("ملفات", "وريني الملفات اللي على الديسكتوب"),
-                              ("تقويم", "عندي إيه في التقويم النهاردة"),
-                              ("مهام", "وريني مهام النهاردة"),
-                              ("وورد", "اعمل ملف وورد فيه ")):
+        for index, (label, prompt) in enumerate(
+                (("بحث", "ابحث عن "),
+                 ("ملفات", "وريني الملفات اللي على الديسكتوب"),
+                 ("تقويم", "عندي إيه في التقويم النهاردة"),
+                 ("مهام", "وريني مهام النهاردة"),
+                 ("وورد", "اعمل ملف وورد فيه "))):
             button = QPushButton(label)
-            button.setMinimumHeight(52)
+            button.setMinimumHeight(50)
             button.setCursor(Qt.PointingHandCursor)
             small = button.font()
             small.setPixelSize(11)
             button.setFont(small)
             button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
-            row.addWidget(button)
+            row.addWidget(button, index // 3, index % 3)
         features.body.addLayout(row)
         features.body.addStretch(1)
         grid.addWidget(features, 2, 0)

@@ -896,8 +896,8 @@ class MainWindow(QWidget):
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
-        self.setMinimumSize(1040, 660)
-        self.resize(1240, 800)
+        self.setMinimumSize(960, 640)
+        self.resize(1200, 760)
         self._build()
         self.status_label.setText(self._ready_text())
         self._place_window()

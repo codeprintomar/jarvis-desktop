@@ -164,7 +164,7 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.6.2, the laptop assistant.
+            --notes "Jarvis 1.6.3, the laptop assistant.
 
           The dashboard now matches the reference image: the sidebar with labelled items (plus a Chat item), the
           hero with the Jarvis emblem and the listening button, System Status with the CPU/RAM/GPU rings and the

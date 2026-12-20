@@ -28,10 +28,19 @@ CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 # --------------------------------------------------------------- device numbers
 
-def _cpu_percent(interval: float = 0.3) -> float:
+_CPU_PRIMED = False
+
+
+def _cpu_percent(interval: float = 0.2) -> float:
+    """CPU load without freezing the window: only the very first call waits."""
+    global _CPU_PRIMED
     try:
         import psutil
-        return float(psutil.cpu_percent(interval=interval))
+        if not _CPU_PRIMED:
+            psutil.cpu_percent(interval=None)
+            _CPU_PRIMED = True
+            return float(psutil.cpu_percent(interval=interval))
+        return float(psutil.cpu_percent(interval=None))
     except Exception:
         return -1.0
 

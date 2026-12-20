@@ -14,12 +14,12 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'CodePrint'),
         StringStruct('FileDescription', 'Jarvis - personal assistant for the laptop'),
-        StringStruct('FileVersion', '1.6.2'),
+        StringStruct('FileVersion', '1.6.3'),
         StringStruct('InternalName', 'Jarvis'),
         StringStruct('LegalCopyright', 'CodePrint'),
         StringStruct('OriginalFilename', 'Jarvis.exe'),
         StringStruct('ProductName', 'Jarvis'),
-        StringStruct('ProductVersion', '1.6.2')
+        StringStruct('ProductVersion', '1.6.3')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
