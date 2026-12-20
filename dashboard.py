@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import datetime
 
-from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen
 from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
                              QPlainTextEdit, QPushButton, QSizePolicy,
-                             QVBoxLayout, QWidget)
+                             QToolButton, QVBoxLayout, QWidget)
 
 import assistant
 import config as config_module
@@ -142,6 +142,20 @@ class Card(QFrame):
 
     def add_side(self, widget) -> None:
         self.header.addWidget(widget)
+
+
+def _tile(text: str, icon, prompt: str, handler) -> QToolButton:
+    button = QToolButton()
+    button.setObjectName("Tile")
+    button.setText(text)
+    button.setIcon(icon)
+    button.setIconSize(QSize(24, 24))
+    button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+    button.setCursor(Qt.PointingHandCursor)
+    button.setMinimumHeight(62)
+    button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+    button.clicked.connect(lambda _=False, p=prompt: handler(p))
+    return button
 
 
 class RailButton(QPushButton):
@@ -298,17 +312,14 @@ class Dashboard(QWidget):
         quick = Card("إجراءات سريعة")
         actions = QGridLayout()
         actions.setSpacing(8)
-        entries = [("فتح VS Code", "افتح VS Code"),
-                   ("فتح المتصفح", "افتح المتصفح"),
-                   ("شغّل موسيقى", "شغّل سبوتيفاي"),
-                   ("لقطة شاشة", "خد لقطة شاشة وقوللي فيها إيه"),
-                   ("اقفل الجهاز", "اقفل الجهاز"),
-                   ("قائمة الطاقة", "أعد تشغيل الجهاز")]
-        for index, (label, prompt) in enumerate(entries):
-            button = QPushButton(label)
-            button.setMinimumHeight(44)
-            button.setCursor(Qt.PointingHandCursor)
-            button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
+        entries = [("فتح VS Code", "افتح VS Code", icons.code_icon),
+                   ("فتح المتصفح", "افتح المتصفح", icons.browser_icon),
+                   ("شغّل موسيقى", "شغّل سبوتيفاي", icons.music_icon),
+                   ("لقطة شاشة", "خد لقطة شاشة وقوللي فيها إيه", icons.camera_icon),
+                   ("اقفل الجهاز", "اقفل الجهاز", icons.lock_icon),
+                   ("قائمة الطاقة", "أعد تشغيل الجهاز", icons.power_icon)]
+        for index, (label, prompt, maker) in enumerate(entries):
+            button = _tile(label, maker(24), prompt, self._ask)
             actions.addWidget(button, index // 2, index % 2)
         quick.body.addLayout(actions)
         quick.body.addStretch(1)
@@ -316,12 +327,24 @@ class Dashboard(QWidget):
 
         # today
         today = Card("النهاردة")
-        self.date_label = QLabel("")
-        self.date_label.setObjectName("Title")
-        today.body.addWidget(self.date_label)
+        today_row = QHBoxLayout()
+        today_row.setSpacing(12)
+        date_block = QVBoxLayout()
+        date_block.setSpacing(0)
+        self.day_label = QLabel("—")
+        self.day_label.setObjectName("DayNumber")
+        self.month_label = QLabel("")
+        self.month_label.setObjectName("Hint")
+        self.weekday_label = QLabel("")
+        self.weekday_label.setObjectName("Time")
+        for widget in (self.day_label, self.month_label, self.weekday_label):
+            date_block.addWidget(widget)
+        date_block.addStretch(1)
+        today_row.addLayout(date_block, 0)
         self.task_box = QVBoxLayout()
         self.task_box.setSpacing(4)
-        today.body.addLayout(self.task_box)
+        today_row.addLayout(self.task_box, 1)
+        today.body.addLayout(today_row)
         today.body.addStretch(1)
         grid.addWidget(today, 1, 0)
 
@@ -337,19 +360,13 @@ class Dashboard(QWidget):
         features = Card("المميزات")
         row = QGridLayout()
         row.setSpacing(8)
-        for index, (label, prompt) in enumerate(
-                (("بحث", "ابحث عن "),
-                 ("ملفات", "وريني الملفات اللي على الديسكتوب"),
-                 ("تقويم", "عندي إيه في التقويم النهاردة"),
-                 ("مهام", "وريني مهام النهاردة"),
-                 ("وورد", "اعمل ملف وورد فيه "))):
-            button = QPushButton(label)
-            button.setMinimumHeight(50)
-            button.setCursor(Qt.PointingHandCursor)
-            small = button.font()
-            small.setPixelSize(11)
-            button.setFont(small)
-            button.clicked.connect(lambda _=False, p=prompt: self._ask(p))
+        for index, (label, prompt, maker) in enumerate(
+                (("بحث", "ابحث عن ", icons.search_icon),
+                 ("ملفات", "وريني الملفات اللي على الديسكتوب", icons.folder_icon),
+                 ("تقويم", "عندي إيه في التقويم النهاردة", icons.calendar_icon),
+                 ("مهام", "وريني مهام النهاردة", icons.tasks_icon),
+                 ("وورد", "اعمل ملف وورد فيه ", icons.doc_icon))):
+            button = _tile(label, maker(24), prompt, self._ask)
             row.addWidget(button, index // 3, index % 3)
         features.body.addLayout(row)
         features.body.addStretch(1)
@@ -433,7 +450,10 @@ class Dashboard(QWidget):
         today = datetime.date.today()
         months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو",
                   "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
-        self.date_label.setText(f"{today.day} {months[today.month - 1]} {today.year}")
+        weekdays = ["الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت", "الحد"]
+        self.day_label.setText(str(today.day))
+        self.month_label.setText(f"{months[today.month - 1]} {today.year}")
+        self.weekday_label.setText(weekdays[today.weekday()])
         self._fill_tasks()
         self._fill_activity()
         try:

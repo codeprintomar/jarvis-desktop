@@ -4,7 +4,7 @@
 ; so installing a new version can never touch them.
 
 #define MyAppName "Jarvis"
-#define MyAppVersion "1.6.3"
+#define MyAppVersion "1.6.4"
 #define MyAppExeName "Jarvis.exe"
 
 [Setup]

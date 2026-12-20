@@ -146,6 +146,11 @@ QPushButton#Rail:checked {{
     font-size: 11px;
     padding: 3px 9px;
 }}
+#DayNumber {{
+    color: {TEXT};
+    font-size: 30px;
+    font-weight: 700;
+}}
 #ChipOk {{
     background: rgba(61, 220, 151, 0.12);
     border: 1px solid rgba(61, 220, 151, 0.4);
@@ -309,6 +314,21 @@ QPushButton#Primary:hover {{
 QPushButton#Primary:disabled {{
     background: {PANEL_2};
     color: {MUTED};
+}}
+QToolButton#Tile {{
+    background: {PANEL_2};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+    padding: 6px 4px;
+    font-size: 11px;
+    color: {TEXT};
+}}
+QToolButton#Tile:hover {{
+    background: {PANEL_3};
+    border: 1px solid #33405f;
+}}
+QToolButton#Tile:pressed {{
+    background: #27334d;
 }}
 QPushButton#Ghost {{
     background: transparent;

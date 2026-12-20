@@ -140,3 +140,125 @@ def logo_round_pixmap(size: int = 128) -> QPixmap:
 
 def logo_icon(size: int = 64) -> QIcon:
     return QIcon(logo_pixmap(size))
+
+
+# --------------------------------------------------------------- tile icons
+# One small line icon per button on the dashboard, drawn the same way as the
+# rest so nothing depends on an image file or a font glyph being present.
+
+def _tile(size: int, color: str, draw) -> QIcon:
+    pixmap, painter = _canvas(size)
+    pen = painter.pen()
+    pen.setColor(QColor(color))
+    painter.setPen(pen)
+    try:
+        draw(painter, float(size))
+    finally:
+        painter.end()
+    return QIcon(pixmap)
+
+
+def search_icon(size: int = 24, color: str = theme.ACCENT) -> QIcon:
+    def draw(p, s):
+        p.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.5, s * 0.5))
+        p.drawLine(QPointF(s * 0.62, s * 0.62), QPointF(s * 0.86, s * 0.86))
+    return _tile(size, color, draw)
+
+
+def folder_icon(size: int = 24, color: str = theme.ACCENT) -> QIcon:
+    def draw(p, s):
+        p.drawRoundedRect(QRectF(s * 0.1, s * 0.26, s * 0.8, s * 0.5), s * 0.08, s * 0.08)
+        p.drawLine(QPointF(s * 0.1, s * 0.38), QPointF(s * 0.42, s * 0.38))
+    return _tile(size, color, draw)
+
+
+def calendar_icon(size: int = 24, color: str = theme.ACCENT_2) -> QIcon:
+    def draw(p, s):
+        p.drawRoundedRect(QRectF(s * 0.12, s * 0.2, s * 0.76, s * 0.66), s * 0.1, s * 0.1)
+        p.drawLine(QPointF(s * 0.12, s * 0.4), QPointF(s * 0.88, s * 0.4))
+        p.drawLine(QPointF(s * 0.3, s * 0.12), QPointF(s * 0.3, s * 0.26))
+        p.drawLine(QPointF(s * 0.7, s * 0.12), QPointF(s * 0.7, s * 0.26))
+    return _tile(size, color, draw)
+
+
+def cloud_icon(size: int = 24, color: str = theme.ACCENT) -> QIcon:
+    def draw(p, s):
+        p.drawEllipse(QRectF(s * 0.16, s * 0.34, s * 0.34, s * 0.34))
+        p.drawEllipse(QRectF(s * 0.42, s * 0.24, s * 0.4, s * 0.4))
+        p.drawLine(QPointF(s * 0.22, s * 0.66), QPointF(s * 0.76, s * 0.66))
+        p.drawLine(QPointF(s * 0.5, s * 0.82), QPointF(s * 0.5, s * 0.58))
+    return _tile(size, color, draw)
+
+
+def layers_icon(size: int = 24, color: str = theme.ACCENT_2) -> QIcon:
+    def draw(p, s):
+        p.drawPolygon(QPolygonF([QPointF(s * 0.5, s * 0.14), QPointF(s * 0.86, s * 0.34),
+                                 QPointF(s * 0.5, s * 0.54), QPointF(s * 0.14, s * 0.34)]))
+        p.drawLine(QPointF(s * 0.14, s * 0.52), QPointF(s * 0.5, s * 0.72))
+        p.drawLine(QPointF(s * 0.86, s * 0.52), QPointF(s * 0.5, s * 0.72))
+    return _tile(size, color, draw)
+
+
+def code_icon(size: int = 24, color: str = "#4f9dff") -> QIcon:
+    def draw(p, s):
+        p.drawLine(QPointF(s * 0.36, s * 0.32), QPointF(s * 0.16, s * 0.5))
+        p.drawLine(QPointF(s * 0.16, s * 0.5), QPointF(s * 0.36, s * 0.68))
+        p.drawLine(QPointF(s * 0.64, s * 0.32), QPointF(s * 0.84, s * 0.5))
+        p.drawLine(QPointF(s * 0.84, s * 0.5), QPointF(s * 0.64, s * 0.68))
+    return _tile(size, color, draw)
+
+
+def browser_icon(size: int = 24, color: str = "#4f9dff") -> QIcon:
+    def draw(p, s):
+        p.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72))
+        p.drawLine(QPointF(s * 0.14, s * 0.5), QPointF(s * 0.86, s * 0.5))
+        p.drawEllipse(QRectF(s * 0.34, s * 0.14, s * 0.32, s * 0.72))
+    return _tile(size, color, draw)
+
+
+def music_icon(size: int = 24, color: str = theme.OK) -> QIcon:
+    def draw(p, s):
+        p.drawLine(QPointF(s * 0.62, s * 0.16), QPointF(s * 0.62, s * 0.66))
+        p.drawLine(QPointF(s * 0.62, s * 0.16), QPointF(s * 0.84, s * 0.24))
+        p.drawEllipse(QRectF(s * 0.4, s * 0.6, s * 0.22, s * 0.18))
+    return _tile(size, color, draw)
+
+
+def camera_icon(size: int = 24, color: str = theme.ACCENT) -> QIcon:
+    def draw(p, s):
+        p.drawRoundedRect(QRectF(s * 0.1, s * 0.28, s * 0.8, s * 0.5), s * 0.1, s * 0.1)
+        p.drawEllipse(QRectF(s * 0.36, s * 0.4, s * 0.28, s * 0.26))
+        p.drawLine(QPointF(s * 0.34, s * 0.28), QPointF(s * 0.4, s * 0.18))
+        p.drawLine(QPointF(s * 0.4, s * 0.18), QPointF(s * 0.6, s * 0.18))
+        p.drawLine(QPointF(s * 0.6, s * 0.18), QPointF(s * 0.66, s * 0.28))
+    return _tile(size, color, draw)
+
+
+def lock_icon(size: int = 24, color: str = theme.ACCENT_2) -> QIcon:
+    def draw(p, s):
+        p.drawRoundedRect(QRectF(s * 0.2, s * 0.44, s * 0.6, s * 0.42), s * 0.08, s * 0.08)
+        p.drawArc(QRectF(s * 0.3, s * 0.14, s * 0.4, s * 0.44), 0, 180 * 16)
+    return _tile(size, color, draw)
+
+
+def power_icon(size: int = 24, color: str = theme.DANGER) -> QIcon:
+    def draw(p, s):
+        p.drawArc(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64), 40 * 16, 280 * 16)
+        p.drawLine(QPointF(s * 0.5, s * 0.12), QPointF(s * 0.5, s * 0.44))
+    return _tile(size, color, draw)
+
+
+def tasks_icon(size: int = 24, color: str = theme.OK) -> QIcon:
+    def draw(p, s):
+        for row in (0.3, 0.5, 0.7):
+            p.drawEllipse(QRectF(s * 0.12, s * row - s * 0.05, s * 0.1, s * 0.1))
+            p.drawLine(QPointF(s * 0.34, s * row), QPointF(s * 0.88, s * row))
+    return _tile(size, color, draw)
+
+
+def doc_icon(size: int = 24, color: str = theme.ACCENT_2) -> QIcon:
+    def draw(p, s):
+        p.drawRoundedRect(QRectF(s * 0.22, s * 0.12, s * 0.56, s * 0.76), s * 0.08, s * 0.08)
+        for row in (0.36, 0.5, 0.64):
+            p.drawLine(QPointF(s * 0.34, s * row), QPointF(s * 0.66, s * row))
+    return _tile(size, color, draw)
