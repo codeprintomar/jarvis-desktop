@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -114,8 +115,11 @@ class GroqProvider:
     def _messages(self, system: str, turns: list, images: list) -> list:
         messages = [{"role": "system", "content": system}]
         for turn in turns:
+            text = turn.get("text") or ""
+            if not text.strip() and turn.get("role") != "user":
+                continue                 # an empty assistant turn teaches silence
             messages.append({"role": "user" if turn["role"] == "user" else "assistant",
-                             "content": turn["text"]})
+                             "content": text})
         if images:
             content = [{"type": "text", "text": "(دي صورة الشاشة أو الملف الحالي)"}]
             for png in images[:3]:
@@ -160,6 +164,46 @@ class GroqProvider:
                 detail = f"HTTP {again.code}: {_error_body(again)}"
                 raise BrainError(_friendly(detail), classify(detail))
 
+    def complete(self, system: str, turns: list, images: list) -> dict:
+        """One non-streaming call.
+
+        Used when the stream came back with nothing: the same request without
+        streaming is a different code path on the provider side and it is the one
+        the settings test has always proved works.
+        """
+        model = (self.vision_model or self.text_model) if images else self.text_model
+        payload = {
+            "model": model,
+            "messages": self._messages(system, turns, images),
+            "stream": False,
+            "temperature": 0.35,
+            "max_tokens": 1500 if "gpt-oss" in model else 700,
+        }
+        if "gpt-oss" in model:
+            payload["reasoning_effort"] = "low"
+        elif "qwen3" in model:
+            payload["reasoning_effort"] = "none"
+        request = urllib.request.Request(
+            self.base + "/chat/completions",
+            data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"Authorization": "Bearer " + self.key,
+                     "Content-Type": "application/json",
+                     "User-Agent": "jarvis-desktop/1.5"})
+        started = time.time()
+        with _open(request, timeout=60) as response:
+            data = json.loads(response.read().decode("utf-8", "replace"))
+        choice = (data.get("choices") or [{}])[0] or {}
+        text = ((choice.get("message") or {}).get("content") or "")
+        usage = data.get("usage") or {}
+        log(f"{self.name} (plain): model={model} chars={len(text)} "
+            f"finish={choice.get('finish_reason') or '-'} "
+            f"completion_tokens={usage.get('completion_tokens', '-')}")
+        return {"text": text, "model": model,
+                "finish_reason": str(choice.get("finish_reason") or ""),
+                "usage": usage,
+                "ttft_ms": int((time.time() - started) * 1000),
+                "total_ms": int((time.time() - started) * 1000)}
+
     def _attempt(self, model: str, payload: dict, on_delta=None) -> dict:
         request = urllib.request.Request(
             self.base + "/chat/completions",
@@ -176,12 +220,14 @@ class GroqProvider:
         usage = {}
         thinking_chars = 0
         tail = ""
+        chunks = 0
         try:
-            with _open(request) as response:
+            with _open(request, timeout=20) as response:
                 for raw in response:
                     line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue
+                    chunks += 1
                     tail = line[:400]
                     if not line.startswith("data:"):
                         continue
@@ -215,12 +261,19 @@ class GroqProvider:
         except urllib.error.HTTPError as exc:
             log(f"Groq HTTP {exc.code}: {_error_body(exc)}")
             raise
+        except socket.timeout as exc:
+            # The connection went quiet mid-answer. Keep whatever already came
+            # through instead of throwing the reply away.
+            if not pieces:
+                log(f"Groq stream stalled before any text: {exc}")
+                raise BrainError("الاتصال بالموديل وقف قبل ما يرد.", "network")
+            log(f"Groq stream stalled after {len(''.join(pieces))} characters; keeping them")
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             log(f"Groq network error: {exc}")
             raise BrainError(_friendly(str(exc)), classify(str(exc)))
         total = time.time()
         text = "".join(pieces)
-        log(f"{self.name}: model={model} chars={len(text)} finish={finish or '-'} "
+        log(f"{self.name}: model={model} chars={len(text)} chunks={chunks} finish={finish or '-'} "
             f"prompt_tokens={usage.get('prompt_tokens', '-')} "
             f"completion_tokens={usage.get('completion_tokens', '-')} "
             f"reasoning_chars={thinking_chars} "
@@ -252,8 +305,11 @@ class GeminiProvider:
     def _contents(self, turns: list, images: list) -> list:
         contents = []
         for turn in turns:
+            text = turn.get("text") or ""
+            if not text.strip() and turn.get("role") != "user":
+                continue
             role = "user" if turn["role"] == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": turn["text"]}]})
+            contents.append({"role": role, "parts": [{"text": text}]})
         if images:
             parts = [{"text": "(دي صورة الشاشة أو الملف الحالي)"}]
             for png in images[:4]:
@@ -261,6 +317,34 @@ class GeminiProvider:
                                               "data": base64.b64encode(png).decode("ascii")}})
             contents.append({"role": "user", "parts": parts})
         return contents
+
+    def complete(self, system: str, turns: list, images: list) -> dict:
+        """One non-streaming call, for when the stream came back empty."""
+        url = f"{self.base}/{self.model}:generateContent?key={self.key}"
+        payload = {
+            "system_instruction": {"parts": [{"text": system}]},
+            "contents": self._contents(turns, images),
+            "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1500},
+        }
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "jarvis-desktop/1.5"})
+        started = time.time()
+        with _open(request, timeout=60) as response:
+            data = json.loads(response.read().decode("utf-8", "replace"))
+        text = ""
+        finish = ""
+        for candidate in data.get("candidates") or []:
+            finish = str(candidate.get("finishReason") or finish)
+            for part in (candidate.get("content") or {}).get("parts") or []:
+                text += part.get("text") or ""
+        log(f"{self.name} (plain): model={self.model} chars={len(text)} "
+            f"finish={finish or '-'}")
+        return {"text": text, "model": self.model, "finish_reason": finish,
+                "usage": data.get("usageMetadata") or {},
+                "ttft_ms": int((time.time() - started) * 1000),
+                "total_ms": int((time.time() - started) * 1000)}
 
     def stream(self, system: str, turns: list, images: list, on_delta=None,
                allow_thinking: bool = True) -> dict:
@@ -284,12 +368,14 @@ class GeminiProvider:
         finish = ""
         usage = {}
         tail = ""
+        chunks = 0
         try:
-            with _open(request) as response:
+            with _open(request, timeout=20) as response:
                 for raw in response:
                     line = raw.decode("utf-8", "replace").strip()
                     if not line:
                         continue
+                    chunks += 1
                     tail = line[:400]
                     if not line.startswith("data:"):
                         continue
@@ -322,6 +408,11 @@ class GeminiProvider:
             log(f"Gemini HTTP {exc.code}: {detail}")
             raise BrainError(_friendly(f"HTTP {exc.code}: {detail}"),
                              classify(f"HTTP {exc.code}: {detail}"))
+        except socket.timeout as exc:
+            if not pieces:
+                log(f"Gemini stream stalled before any text: {exc}")
+                raise BrainError("الاتصال بالموديل وقف قبل ما يرد.", "network")
+            log(f"Gemini stream stalled after {len(''.join(pieces))} characters; keeping them")
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise BrainError(_friendly(str(exc)), classify(str(exc)))
         total = time.time()

@@ -13,11 +13,13 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.5.5"
+VERSION = "1.5.6"
 
 DEFAULTS = {
     "gemini_key": "",
     "groq_key": "",
+    "ptt_enabled": True,
+    "hotkey_talk": "Ctrl+Alt",
     "provider": "auto",                       # auto | gemini | groq
     "gemini_model": "gemini-3.5-flash-lite",
     "groq_text_model": "openai/gpt-oss-120b",

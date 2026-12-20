@@ -60,6 +60,14 @@ def main() -> int:
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv[:1])
+    try:                                   # the bundled Arabic font, everywhere
+        import theme
+        app.setStyleSheet(theme.QSS)
+        if theme.install_fonts():
+            from PyQt5.QtGui import QFont
+            app.setFont(QFont(theme.FONT, 10))
+    except Exception as exc:
+        print(f"font load failed: {exc}")
     app.setApplicationName("Jarvis")
     app.setApplicationDisplayName("Jarvis")
 

@@ -2,7 +2,7 @@
 """PyInstaller recipe for Jarvis (one folder, so it starts fast at boot)."""
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("assets/icon.ico", "assets")]
+datas = [("assets/icon.ico", "assets"), ("assets/fonts", "assets/fonts")]
 binaries = []
 hiddenimports = ["PyQt5.QtMultimedia", "PyQt5.QtMultimediaWidgets", "PyQt5.QtNetwork"]
 

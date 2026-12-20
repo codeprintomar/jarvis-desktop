@@ -73,6 +73,17 @@ def send_icon(size: int = 40, color: str = "#ffffff") -> QIcon:
     return QIcon(pixmap)
 
 
+def chat_icon(size: int = 40, color: str = theme.TEXT) -> QIcon:
+    pixmap, painter = _canvas(size)
+    painter.setPen(QPen(QColor(color), max(1.4, size * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    s = size
+    painter.drawRoundedRect(QRectF(s * 0.16, s * 0.20, s * 0.68, s * 0.50), s * 0.16, s * 0.16)
+    painter.drawLine(QPointF(s * 0.34, s * 0.70), QPointF(s * 0.30, s * 0.84))
+    painter.drawLine(QPointF(s * 0.30, s * 0.84), QPointF(s * 0.46, s * 0.70))
+    painter.end()
+    return QIcon(pixmap)
+
+
 def logo_pixmap(size: int = 64) -> QPixmap:
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)

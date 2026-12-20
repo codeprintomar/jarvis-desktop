@@ -576,6 +576,97 @@ def test_chain_reaches_the_other_provider() -> None:
           str([p.name for p in chain3]))
 
 
+def test_stream_edge_cases() -> None:
+    """The chat path, not just the settings test: text that arrives late or in
+    one-character pieces must still reach the window, and an empty stream must
+    fall back to the plain call that the settings test proves works."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            model = payload.get("model", "")
+            if payload.get("stream") is False:          # the plain fallback call
+                body = json.dumps({"choices": [{"message": {"content": "تم من غير streaming"},
+                                                "finish_reason": "stop"}],
+                                   "usage": {"completion_tokens": 5}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if model == "quiet":
+                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+            else:
+                # thinking first, then the answer one character at a time
+                self.wfile.write(b'data: {"choices":[{"delta":{"reasoning":"hm"}}]}\n\n')
+                for piece in ("\u062a", "\u0645", "\u0627", "\u0645"):
+                    self.wfile.write(('data: {"choices":[{"delta":{"content":"%s"}}]}\n\n'
+                                      % piece).encode("utf-8"))
+                    self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    import brain as brainmod
+    from providers import GroqProvider
+
+    shown = []
+    original = brainmod.make_chain
+    try:
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "drip", base=url)]
+        engine = brainmod.Brain({})
+        answer, timings = engine._stream_round(
+            "s", [{"role": "user", "text": "hi"}], [], shown.append)
+        check("one-character pieces are all shown, none dropped",
+              "".join(shown) == "تمام", repr("".join(shown)))
+        check("the reply itself is complete", answer == "تمام", answer)
+
+        brainmod.make_chain = lambda config, wants_images=False: [
+            GroqProvider("k", "quiet", base=url)]
+        shown2 = []
+        answer2, _ = engine._stream_round("s", [{"role": "user", "text": "hi"}], [], shown2.append)
+        check("an empty stream falls back to the plain call",
+              answer2.strip() == "تم من غير streaming", answer2)
+        check("the plain answer is shown in the window", "".join(shown2).strip() != "", repr(shown2))
+    finally:
+        brainmod.make_chain = original
+        server.shutdown()
+
+
+def test_empty_answer_is_not_remembered() -> None:
+    """A blank answer must not go into the history, or it repeats itself."""
+    import brain as brainmod
+    from providers import GroqProvider
+
+    engine = brainmod.Brain({})
+    engine._remember_turn("hi", "")
+    check("a blank answer is kept out of the history",
+          [t["text"] for t in engine.history] == ["hi"], str(engine.history))
+    engine._remember_turn("hi", "تمام")
+    check("a real answer is remembered",
+          [t["text"] for t in engine.history] == ["hi", "hi", "تمام"], str(engine.history))
+
+    messages = GroqProvider("k", "m")._messages(
+        "sys", [{"role": "user", "text": "hi"}, {"role": "model", "text": "  "},
+                {"role": "model", "text": "تمام"}], [])
+    roles = [m["role"] for m in messages]
+    check("an empty assistant turn is never sent to the model",
+          roles == ["system", "user", "assistant"], str(roles))
+
+
 def test_no_non_ascii_strftime_format() -> None:
     import glob
     import re
@@ -820,6 +911,10 @@ def test_ui() -> None:
     out = Path(tempfile.mkdtemp())
     code = ui.render_screens(str(out))
     shots = sorted(p.name for p in out.glob("*.png"))
+    import theme
+    loaded = theme.install_fonts()
+    check("the bundled arabic font loads", len(loaded) == 3 and theme.FONT == "Tajawal",
+          f"{loaded} {theme.FONT}")
     check("renders the window", code == 0 and "01-main-ar.png" in shots, str(shots))
     check("renders the floating circle", "06-orb-states.png" in shots, str(shots))
     for name in shots:
@@ -850,6 +945,8 @@ def main() -> int:
                       ("empty reply", test_empty_reply_falls_through),
                       ("rate limit", test_rate_limit_falls_through),
                       ("provider chain", test_chain_reaches_the_other_provider),
+                      ("stream edges", test_stream_edge_cases),
+                      ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),
                       ("fast path", test_brain_fast_path), ("ui", test_ui)]:
         print(f"\n[{label}]")

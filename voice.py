@@ -40,7 +40,7 @@ def _pick_voice(text: str) -> str:
 # ------------------------------------------------------------------ listening
 
 def record_wav(max_seconds: float = 12.0, silence_after: float = 1.1,
-               threshold: float = 0.012) -> bytes:
+               threshold: float = 0.012, stop_event=None) -> bytes:
     """Record from the default microphone until the owner stops talking."""
     import numpy as np
     import sounddevice as sd
@@ -55,6 +55,8 @@ def record_wav(max_seconds: float = 12.0, silence_after: float = 1.1,
     with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
                            blocksize=chunk) as stream:
         while time.time() - started < max_seconds:
+            if stop_event is not None and stop_event.is_set() and spoken:
+                break                     # the owner let go of the keys
             data, _overflow = stream.read(chunk)
             frames.append(bytes(data))
             samples = np.frombuffer(data, dtype=np.int16).astype("float32") / 32768.0
@@ -127,8 +129,8 @@ def transcribe_google(wav: bytes) -> str:
     return ""
 
 
-def listen(groq_key: str = "", max_seconds: float = 12.0) -> str:
-    wav = record_wav(max_seconds=max_seconds)
+def listen(groq_key: str = "", max_seconds: float = 12.0, stop_event=None) -> str:
+    wav = record_wav(max_seconds=max_seconds, stop_event=stop_event)
     if len(wav) < 8000:
         return ""
     text = transcribe_groq(wav, groq_key) if groq_key else ""

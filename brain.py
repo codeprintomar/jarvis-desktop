@@ -257,15 +257,18 @@ class Brain:
             buffer.append(chunk)
             if state["action_like"]:
                 return
-            joined = "".join(buffer).lstrip()
-            if len(joined) < 2:
-                return
-            if joined[:1] in "{`":
-                state["action_like"] = True
+            joined = "".join(buffer)
+            visible = joined.lstrip()
+            if len(visible) < 2:
+                return                       # wait for a second character
+            if visible[:1] in "{`":
+                state["action_like"] = True   # maybe a tool call; hold it back
                 return
             if on_delta:
-                on_delta(chunk)
-            state["emitted"] += len(chunk)
+                fresh = joined[state["emitted"]:]
+                if fresh:
+                    on_delta(fresh)
+                    state["emitted"] += len(fresh)
 
         result = None
         last_error = None
@@ -295,6 +298,26 @@ class Brain:
                 f"{result.get('finish_reason')}, reasoning_chars="
                 f"{result.get('reasoning_chars')}); trying the next model")
             result = None
+        if result is None or not (result.get("text") or "").strip():
+            # The stream came back with nothing (or stalled). The plain,
+            # non-streaming call is a different code path on the provider side
+            # and it is the one the settings test proves works - so try it
+            # before telling him anything went wrong.
+            for provider in chain:
+                plain = getattr(provider, "complete", None)
+                if plain is None:
+                    continue
+                try:
+                    answer = plain(system, turns, images)
+                except Exception as exc:
+                    log(f"{provider.name} plain call failed: {exc}")
+                    continue
+                if (answer.get("text") or "").strip():
+                    log(f"{provider.name}: the stream was empty, the plain call answered")
+                    if on_delta:
+                        on_delta(answer["text"])
+                    return answer["text"], answer
+            result = None
         if result is None:
             if limited_from and (not last_error or last_error.kind == "rate_limit"):
                 hint = ("ضيف مفتاح Gemini من الإعدادات (مجاني) يبقى احتياطي دائم، "
@@ -310,8 +333,9 @@ class Brain:
                     f"({', '.join(empty_from)})", "empty")
             raise last_error or BrainError("مفيش موديل رد.")
         text = result.get("text", "")
-        # The reply turned out to be plain text after all: show it now.
-        if on_delta and state["action_like"] and not parse_action(text):
+        # Nothing was shown yet (the buffer was held back, or the first chunk was
+        # one character): show the whole reply now rather than an empty bubble.
+        if on_delta and state["emitted"] == 0 and text.strip() and not parse_action(text):
             on_delta(text)
         return text, result
 
@@ -350,7 +374,10 @@ class Brain:
 
     def _remember_turn(self, question: str, answer: str) -> None:
         self.history.append({"role": "user", "text": question})
-        self.history.append({"role": "model", "text": answer})
+        # Never remember an empty answer: a blank assistant turn in the history
+        # teaches the next request to answer with nothing as well.
+        if (answer or "").strip():
+            self.history.append({"role": "model", "text": answer})
         self.history = self.history[-12:]
 
     def reset(self) -> None:
