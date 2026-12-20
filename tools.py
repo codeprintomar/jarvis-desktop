@@ -196,7 +196,7 @@ def open_url(url: str) -> str:
     try:
         os.startfile(url)                             # type: ignore[attr-defined]
         return f"فتحت اللينك: {url}"
-    except OSError as exc:
+    except Exception as exc:
         return f"مقدرتش أفتح اللينك: {exc}"
 
 

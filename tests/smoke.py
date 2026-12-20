@@ -1151,6 +1151,53 @@ def test_assistant() -> None:
     check("formats the inbox list", "موضوع" in listing and "عمر" in listing, listing[:60])
 
 
+def test_parallel_answers() -> None:
+    """Three questions at once: each answer must stay under its own question."""
+    import time as _time
+    from PyQt5.QtWidgets import QApplication
+    import ui
+    app = QApplication.instance() or QApplication([])
+    window = ui.MainWindow(ui.Config(), headless=True, welcome=False)
+    window.show()
+    delays = {"سؤال أول": 0.45, "سؤال تاني": 0.10, "سؤال تالت": 0.25}
+
+    def fake_ask(text, screen_hint=False, on_delta=None, on_status=None, **_kw):
+        if on_status:
+            on_status("بنفّذ open_app…")
+        _time.sleep(delays.get(text, 0.2))
+        for index in range(3):
+            _time.sleep(0.05)
+            if on_delta:
+                on_delta(f"{text} جزء{index} ")
+        return {"text": f"رد على: {text}", "ms": 400, "ttft_ms": 100}
+
+    window.brain.ask = fake_ask
+    for question in ("سؤال أول", "سؤال تاني", "سؤال تالت"):
+        window.submit(question)
+    check("three questions run at the same time", len(window._asks) == 3,
+          str(len(window._asks)))
+    deadline = _time.time() + 12
+    while window._asks and _time.time() < deadline:
+        app.processEvents()
+        _time.sleep(0.02)
+    app.processEvents()
+    rows = []
+    for index in range(window.chat._layout.count()):
+        widget = window.chat._layout.itemAt(index).widget()
+        if widget is None:
+            continue
+        for child in widget.findChildren(ui.Bubble):
+            rows.append((child._kind, child._raw))
+    pairs = [rows[i:i + 2] for i in range(0, len(rows) - 1, 2)]
+    check("every answer sits right under its own question",
+          len(pairs) == 3 and all(
+              question[0] == "user" and answer[0] == "bot"
+              and answer[1].endswith(question[1]) for question, answer in pairs),
+          str(rows))
+    check("a second question is accepted while the first is still running",
+          window.send_button.isEnabled() and not window._busy, str(window._busy))
+
+
 def test_ui() -> None:
     from PyQt5.QtWidgets import QApplication
     import ui
@@ -1223,7 +1270,9 @@ def main() -> int:
                       ("stream edges", test_stream_edge_cases),
                       ("empty history", test_empty_answer_is_not_remembered),
                       ("assistant", test_assistant),
-                      ("fast path", test_brain_fast_path), ("ui", test_ui)]:
+                      ("fast path", test_brain_fast_path),
+                      ("parallel answers", test_parallel_answers),
+                      ("ui", test_ui)]:
         print(f"\n[{label}]")
         expect(label, fn)
     print("\nresult:", "PASS" if not FAILURES else f"FAIL ({len(FAILURES)})")

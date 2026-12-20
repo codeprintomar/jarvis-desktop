@@ -31,30 +31,39 @@ from config import APP_NAME, VERSION, Config, base_dir, log
 from voice import Speaker, has_arabic, listen
 
 
+MAX_PARALLEL_ASKS = 6
+ASK_TIMEOUT_MS = 180_000
+
+
 # --------------------------------------------------------------------- worker
 
 class AskWorker(QThread):
-    done = pyqtSignal(dict)
-    status = pyqtSignal(str)
-    delta = pyqtSignal(str)
+    """One question in its own thread. The id travels with every signal, so two
+    answers running at the same time can never write into each other's bubble."""
+    done = pyqtSignal(str, dict)
+    status = pyqtSignal(str, str)
+    delta = pyqtSignal(str, str)
 
-    def __init__(self, brain: Brain, text: str, screen: bool = False) -> None:
+    def __init__(self, brain: Brain, text: str, screen: bool = False,
+                 ask_id: str = "") -> None:
         super().__init__()
         self.brain = brain
         self.text = text
         self.screen = screen
+        self.ask_id = ask_id
 
     def run(self) -> None:
         try:
             result = self.brain.ask(self.text, screen_hint=self.screen,
-                                    on_delta=self.delta.emit)
+                                    on_delta=lambda chunk: self.delta.emit(self.ask_id, chunk),
+                                    on_status=lambda text: self.status.emit(self.ask_id, text))
         except BrainError as exc:
             result = {"text": str(exc), "images": [], "ms": 0, "error": True}
         except Exception as exc:                       # never lose the window
             import traceback
             log("ask failed: " + traceback.format_exc())
             result = {"text": f"حصلت مشكلة: {exc}", "images": [], "ms": 0, "error": True}
-        self.done.emit(result)
+        self.done.emit(self.ask_id, result)
 
 
 class ListenWorker(QThread):
@@ -233,6 +242,7 @@ class Bubble(QFrame):
         self.setObjectName({"user": "BubbleUser", "tool": "BubbleTool"}.get(kind, "BubbleBot"))
         rtl = has_arabic(self._raw)
         self._label = QLabel(self._raw)
+        self._label.setTextFormat(Qt.PlainText)
         self._label.setWordWrap(True)
         self._label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._label.setLayoutDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
@@ -876,6 +886,7 @@ class MainWindow(QWidget):
     hotkey_toggle = pyqtSignal()
     hotkey_screen = pyqtSignal()
     briefing_ready = pyqtSignal(str)
+    confirm_requested = pyqtSignal(str, str, object)
 
     def __init__(self, cfg: Config, headless: bool = False, welcome: bool = True) -> None:
         super().__init__()
@@ -885,6 +896,9 @@ class MainWindow(QWidget):
         self.speaker = Speaker(cfg)
         self._busy = False
         self._worker = None
+        self._asks = {}
+        self._ask_seq = 0
+        self._watchdogs = {}
         self._listen_worker = None
         self._hotkey_listener = None
         self._ptt = None
@@ -896,6 +910,7 @@ class MainWindow(QWidget):
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
+        self.confirm_requested.connect(self.show_confirm)
         self.setMinimumSize(960, 640)
         self.resize(1200, 760)
         self._build()
@@ -1515,12 +1530,8 @@ class MainWindow(QWidget):
         self.status_label.setText(text)
 
     def set_busy(self, busy: bool) -> None:
-        self._busy = busy
-        self.send_button.setEnabled(not busy)
-        self.mic_button.setEnabled(not busy)
-        self.screen_button.setEnabled(not busy)
-        if not busy:
-            self.set_status(self._ready_text())
+        """Kept for callers that only know "something is running"."""
+        self._refresh_busy()
 
     def _ready_text(self) -> str:
         try:
@@ -1545,128 +1556,144 @@ class MainWindow(QWidget):
         self.open_settings()
 
     def submit(self, text: str = "", screen: bool = False) -> None:
-        if self._busy:
-            return
+        """Send a question. Several can run at once: the window never waits."""
         question = (text or self.input.text()).strip()
         if not question and not screen:
+            return
+        if len(self._asks) >= MAX_PARALLEL_ASKS:
+            self.set_status(f"فيه {len(self._asks)} طلبات شغالة — استنى واحد يخلص")
             return
         if screen and not question:
             question = "بص على الشاشة وقوللي فيها إيه، ولو فيه حاجة مهمة نبهني."
         self.input.clear()
         self.add_message(question, "user")
-        self.set_busy(True)
-        self.set_status("بيفكر…")
+        self._ask_seq += 1
+        ask_id = f"ask{self._ask_seq}"
+        # The answer bubble is created right here, under its own question, so
+        # three answers arriving in a different order still sit in the right
+        # place and never look like they belong to someone else's question.
+        bubble = self.chat.add("بيفكر…", "bot")
+        self._asks[ask_id] = {"bubble": bubble, "text": "",
+                              "question": question, "worker": None}
+        worker = AskWorker(self.brain, question, screen, ask_id=ask_id)
+        worker.delta.connect(self.on_delta)
+        worker.done.connect(self.on_answer)
+        worker.status.connect(self.on_ask_status)
+        self._asks[ask_id]["worker"] = worker
+        worker.start()
+        self._arm_watchdog(ask_id)
+        self._refresh_busy()
         self.set_state("thinking")
-        self._thinking = self.chat.add("بيفكر…", "tool")
-        self._reply_bubble = None
-        self._stream_text = ""
-        self._tts_buffer = ""
-        self._worker = AskWorker(self.brain, question, screen)
-        self._worker.delta.connect(self.on_delta)
-        self._worker.done.connect(self.on_answer)
-        self._worker.status.connect(self.set_status)
-        self._worker.start()
-        self._start_watchdog()
 
-    def _start_watchdog(self) -> None:
-        """Never leave the window sitting on "بيفكر…" for ever."""
-        if getattr(self, "_watchdog", None) is None:
-            self._watchdog = QTimer(self)
-            self._watchdog.setSingleShot(True)
-            self._watchdog.timeout.connect(self._ask_timed_out)
-        self._watchdog.start(90_000)
+    # ------------------------------------------------------------- watchdogs
+    def _arm_watchdog(self, ask_id: str) -> None:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: self._ask_timed_out(ask_id))
+        timer.start(ASK_TIMEOUT_MS)
+        self._watchdogs[ask_id] = timer
 
-    def _ask_timed_out(self) -> None:
-        worker = getattr(self, "_worker", None)
-        if worker is None or not worker.isRunning():
+    def _stop_watchdog(self, ask_id: str) -> None:
+        timer = self._watchdogs.pop(ask_id, None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
+    def _ask_timed_out(self, ask_id: str) -> None:
+        ask = self._asks.pop(ask_id, None)
+        if ask is None:
             return
-        log("watchdog: no answer after 90s, releasing the window")
-        for signal, slot in ((worker.done, self.on_answer), (worker.delta, self.on_delta),
-                             (worker.status, self.set_status)):
-            try:
-                signal.disconnect(slot)
-            except Exception:
-                pass
-        self._worker = None
-        self.chat.remove(getattr(self, "_thinking", None))
-        self._thinking = None
-        text = ("الرد اتأخر أكتر من ٩٠ ثانية. جرب تاني — ولو بتتكرر، افتح الإعدادات "
-                "واضغط «اختبر الاتصال» وابعتلي اللي مكتوب.")
-        if self._reply_bubble is not None:
-            self._reply_bubble.set_text(text)
-            self._reply_bubble = None
+        self._watchdogs.pop(ask_id, None)
+        worker = ask.get("worker")
+        if worker is not None:
+            for signal, slot in ((worker.done, self.on_answer),
+                                 (worker.delta, self.on_delta),
+                                 (worker.status, self.on_ask_status)):
+                try:
+                    signal.disconnect(slot)
+                except Exception:
+                    pass
+        text = ("الطلب ده خد وقت أطول من المعتاد فسِبتُه. جرّب تاني، ولو بيكرر "
+                "قوللي عايز تعمل إيه بالظبط وأنا أعملها على طول.")
+        if ask.get("bubble") is not None:
+            ask["bubble"].set_text(text)
         else:
             self.add_message(text, "bot")
-        self._spoken = ""
-        self.set_busy(False)
-        self.set_state("error")
-        QTimer.singleShot(4000, lambda: self.set_state("idle"))
+        self._refresh_busy()
 
-    def on_delta(self, chunk: str) -> None:
-        if not chunk:
+    # ---------------------------------------------------------------- events
+    def _refresh_busy(self) -> None:
+        running = len(self._asks)
+        self._busy = running > 0
+        # The composer stays usable on purpose: he can ask something else while
+        # a search or a tool is still running.
+        self.send_button.setEnabled(True)
+        self.screen_button.setEnabled(True)
+        self.mic_button.setEnabled(self._listen_worker is None)
+        if running:
+            self.set_status(f"بشتغل على {running} طلب في نفس الوقت…"
+                            if running > 1 else "بيفكر…")
+        else:
+            self.set_status(self._ready_text())
+            self.set_state("idle")
+
+    def on_ask_status(self, ask_id: str, text: str) -> None:
+        ask = self._asks.get(ask_id)
+        if ask is None:
             return
-        if self._reply_bubble is None and not (self._stream_text + chunk).strip():
-            # A whitespace-only piece: keep it but do not open an empty bubble.
-            self._stream_text += chunk
+        # Before the first real word, the bubble says what it is doing right now
+        # ("بنفّذ open_app…"), so a slow tool still looks alive.
+        if not ask["text"].strip() and (text or "").strip() and ask.get("bubble") is not None:
+            ask["bubble"].set_text(text)
+        if len(self._asks) <= 1:
+            self.set_status(text)
+
+    def on_delta(self, ask_id: str, chunk: str) -> None:
+        ask = self._asks.get(ask_id)
+        if ask is None or not chunk:
             return
-        if self._reply_bubble is None:
-            self.chat.remove(getattr(self, "_thinking", None))
-            self._thinking = None
-            self._reply_bubble = self.chat.add("", "bot")
-        self._stream_text += chunk
-        self._reply_bubble.set_text(self._stream_text)
-        self._tell_orb(self._stream_text)
+        ask["text"] += chunk
+        if ask["text"].strip() and ask.get("bubble") is not None:
+            ask["bubble"].set_text(ask["text"])
+        self._tell_orb(ask["text"])
         self.chat.scroll_bottom()
         self.set_state("speaking")
 
-    def _speak_stream(self) -> None:
-        """Say each finished sentence while the rest is still being written."""
-        text = self._stream_text[len(self._spoken or ""):]
-        cut = max(text.rfind("."), text.rfind("!"), text.rfind("?"),
-                  text.rfind("؟"), text.rfind(chr(10)))
-        if cut >= 14:
-            piece = text[:cut + 1].strip()
-            self._spoken = (self._spoken or "") + text[:cut + 1]
-            if piece:
-                self.speaker.say(piece, enabled=True)
-
-    def on_answer(self, result: dict) -> None:
-        if getattr(self, "_watchdog", None) is not None:
-            self._watchdog.stop()
-        self.chat.remove(getattr(self, "_thinking", None))
-        self._thinking = None
+    def on_answer(self, ask_id: str, result: dict) -> None:
+        self._stop_watchdog(ask_id)
+        ask = self._asks.pop(ask_id, None)
+        if ask is None:
+            return
         text = (result.get("text") or "").strip()
         if not text:
             text = "الموديل رجع رد فاضي. جرب تاني — ولو بتتكرر ابعتلي jarvis.log."
-        if self._reply_bubble is not None:
-            self._reply_bubble.set_text(text)
-            self._reply_bubble = None
+        if ask.get("bubble") is not None:
+            ask["bubble"].set_text(text)
         else:
             self.add_message(text, "bot")
-        if self.cfg.get("voice_reply") and not result.get("error"):
-            # The voice gets a short headline; the whole answer stays on screen.
+        if self.cfg.get("voice_reply") and not result.get("error") and not self._asks:
             import speech as speech_module
             headline = speech_module.short_version(text)
             if headline:
                 self.speaker.say(headline, enabled=True)
-        self._spoken = ""
-        self.set_busy(False)
-        first = result.get("ttft_ms") or 0
-        total = result.get("total_ms") or result.get("ms") or 0
-        if total:
-            label = f"{self._ready_text()} • أول كلمة {first / 1000:.1f}s • الإجابة {total / 1000:.1f}s"
-            self.set_status(label)
         if result.get("error"):
             self.set_state("error")
             QTimer.singleShot(4000, lambda: self.set_state("idle"))
-        else:
+        elif not self._asks:
             self.set_state("speaking")
             QTimer.singleShot(2600, lambda: self.set_state("idle"))
+        self._refresh_busy()
+        if not self._asks:
+            first = result.get("ttft_ms") or 0
+            total = result.get("total_ms") or result.get("ms") or 0
+            if total:
+                self.set_status(f"{self._ready_text()} • أول كلمة "
+                                f"{first / 1000:.1f}s • الإجابة {total / 1000:.1f}s")
 
     # ------------------------------------------------------------------ voice
     def ptt_start(self) -> None:
         """Both keys are held: start recording right away."""
-        if self._busy or self._listen_worker is not None:
+        if self._listen_worker is not None:
             return
         self._ptt_cancelled = False
         self._ptt_stop = threading.Event()
@@ -1680,7 +1707,7 @@ class MainWindow(QWidget):
             self._ptt_stop.set()
 
     def start_listening(self, stop_event=None) -> None:
-        if self._busy or self._listen_worker is not None:
+        if self._listen_worker is not None:
             return
         self.set_status("بسمعك… اتكلم")
         self.set_state("listening")
@@ -1707,8 +1734,6 @@ class MainWindow(QWidget):
         self.submit()
 
     def ask_screen(self) -> None:
-        if self._busy:
-            return
         self.submit("بص على الشاشة وقوللي فيها إيه.", screen=True)
 
     # --------------------------------------------------------------- settings
@@ -1734,21 +1759,30 @@ class MainWindow(QWidget):
             self.add_message("تمام، الإعدادات اتحفظت.", "tool")
 
     def ask_confirm(self, reason: str, command: str) -> bool:
-        """Block the worker thread until the owner answers in the window."""
+        """Block the worker thread until the owner answers in the window.
+
+        The dialog itself is opened by the window thread through a signal: a
+        worker thread has no event loop, so a timer started there never fires.
+        """
         if self.headless:
             return False
         holder = {"ok": False}
         event = threading.Event()
-
-        def show() -> None:
-            self.show_window()
-            dialog = ConfirmDialog(reason, command, self)
-            holder["ok"] = dialog.exec_() == QDialog.Accepted
-            event.set()
-
-        QTimer.singleShot(0, show)
+        self.confirm_requested.emit(reason, command, (event, holder))
         event.wait(120)
         return holder["ok"]
+
+    def show_confirm(self, reason: str, command: str, box) -> None:
+        event, holder = box
+        self.show_window()
+        try:
+            dialog = ConfirmDialog(reason, command, self)
+            holder["ok"] = dialog.exec_() == QDialog.Accepted
+        except Exception as exc:
+            log(f"confirm dialog failed: {exc}")
+            holder["ok"] = False
+        finally:
+            event.set()
 
     # ------------------------------------------------------------ window glue
     def show_window(self) -> None:

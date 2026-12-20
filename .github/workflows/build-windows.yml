@@ -164,12 +164,22 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.6.4, the laptop assistant.
+            --notes "Jarvis 1.6.5, the laptop assistant.
 
-          The dashboard now matches the reference image: the sidebar with labelled items (plus a Chat item), the
+          It works on several things at once: ask three or four questions in a row, or start a YouTube search
+          and ask something else while it is still looking. Every answer stays under its own question, even when
+          a later one finishes first, and the composer is never blocked.
+
+          Fixed from 1.6.4: an answer could land in the wrong bubble and a long reply could arrive as broken
+          text. Each question now has its own worker and its own bubble, replies are drawn as plain text (never
+          as rich text), a tool that hangs gives up after 30 seconds instead of freezing the whole question, a
+          reply cut off by the length limit says so, and opening an app or a site answers immediately - "open
+          Todoery" opens it in one step instead of waiting on the model.
+
+          The dashboard matches the reference image: the sidebar with labelled items (plus a Chat item), the
           hero with the Jarvis emblem and the listening button, System Status with the CPU/RAM/GPU rings and the
           temperatures, Today with the big date block, Recent Activity, the feature tiles with their icons, and
-          Quick Note. Nothing else was added.
+          Quick Note.
 
           1.6.1 made the whole program run with UTF-8 as the locale encoding, so an Arabic comma in a message
           can no longer break the request path on a Windows machine set to an Arabic code page.

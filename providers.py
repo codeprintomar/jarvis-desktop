@@ -166,7 +166,7 @@ class GroqProvider:
             # gpt-oss thinks before it answers, and that thinking is paid for out
             # of max_tokens. A small cap gets spent entirely on thinking and the
             # answer comes back empty - that is exactly what the owner saw.
-            "max_tokens": 1500 if "gpt-oss" in model else 700,
+            "max_tokens": 1500 if "gpt-oss" in model else 1200,
             "stream_options": {"include_usage": True},
         }
         if "gpt-oss" in model:
@@ -204,7 +204,7 @@ class GroqProvider:
             "messages": self._messages(system, turns, images),
             "stream": False,
             "temperature": 0.35,
-            "max_tokens": 1500 if "gpt-oss" in model else 700,
+            "max_tokens": 1500 if "gpt-oss" in model else 1200,
         }
         if "gpt-oss" in model:
             payload["reasoning_effort"] = "low"

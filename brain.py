@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 import integrations
@@ -76,6 +77,12 @@ SYSTEM_TEMPLATE = """انت «جارفيس»، مساعد شخصي شغال عل
 {integrations}
 
 قواعد:
+- كل سؤال له رده هو: جاوب على آخر رسالة من عمر بس. متجاوبش على سؤال قديم،
+  ومتعيدش كلام رد سابق، ومتخلطش موضوعين في رد واحد.
+- اكتب عربي سليم متصل. ممنوع الحروف أو الكلمات المقطّعة، وممنوع خلط حروف
+  عربية وإنجليزية جوه نفس الكلمة، وممنوع رموز غريبة وسط الكلام.
+- لو الأداة فشلت مرة، متجربهاش تاني بنفس الشكل. قول لعمر اللي حصل بالظبط
+  وهو يعمل إيه، بدل ما تلف في نفس المكان.
 - متخترعش حاجة عن الشاشة أو الملفات أو مواعيده من غير ما تستخدم الأداة.
 - لو السؤال عن حاجة على الشاشة، استخدم look_screen.
 - متقولش إنك عملت حاجة قبل ما الأداة ترجّع النتيجة.
@@ -160,8 +167,26 @@ def parse_action(reply: str):
     return None
 
 
+WEB_APP_NOISE = re.compile(
+    r"\b(?:برنامج|التطبيق|تطبيق|البرنامج|app|application|program|website|الموقع|موقع|site)\b",
+    re.I)
+
+# Apps that live on the web: opening them is a URL, and it answers in one step.
+WEB_APPS = {
+    "تودري": "https://todoery.jarvis-c6dff1.workers.dev",
+    "تودورى": "https://todoery.jarvis-c6dff1.workers.dev",
+    "todoery": "https://todoery.jarvis-c6dff1.workers.dev",
+    "يوتيوب": "https://www.youtube.com",
+    "youtube": "https://www.youtube.com",
+    "جيميل": "https://mail.google.com",
+    "gmail": "https://mail.google.com",
+    "واتساب ويب": "https://web.whatsapp.com",
+    "whatsapp web": "https://web.whatsapp.com",
+}
+
 FAST_OPEN = re.compile(
-    r"^\s*(?:يا\s*جارفيس[،,]?\s*)?(?:افتح|شغّل|شغل|open|launch|start)\s+(?:لي\s+)?(.+?)\s*$",
+    r"^\s*(?:يا\s*جارفيس[،,]?\s*)?(?:عايز|محتاج|لازم)?\s*"
+    r"(?:افتح|شغّل|شغل|open|launch|start)\s+(?:لي\s+)?(.+?)\s*$",
     re.I)
 
 
@@ -176,6 +201,7 @@ class Brain:
         except Exception:
             self.history = []
         self.last_timings: dict = {}
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------- provider
     def provider(self, wants_images: bool = False):
@@ -187,8 +213,10 @@ class Brain:
 
     # ----------------------------------------------------------------- ask
     def ask(self, text: str, images: list[bytes] | None = None,
-            screen_hint: bool = False, on_delta=None, origin: str = "local") -> dict:
+            screen_hint: bool = False, on_delta=None, origin: str = "local",
+            on_status=None) -> dict:
         started = time.time()
+        notify = on_status or self.on_status
         text = (text or "").strip()
         if not text and not images and not screen_hint:
             return {"text": "اكتب أو قول اللي عايزه.", "images": [], "ms": 0}
@@ -218,7 +246,9 @@ class Brain:
             pass
         system = build_system_prompt(facts)
 
-        turns = list(self.history) + [
+        with self._lock:
+            history = list(self.history)
+        turns = history + [
             {"role": "user", "text": text or "بص على الشاشة وقوللي فيها إيه."}]
         pending_images = list(images or [])
         final = ""
@@ -228,9 +258,10 @@ class Brain:
         first_ms = None
         model_name = ""
         for step in range(4):
-            self.on_status("بيفكر…" if step == 0 else "بينفّذ…")
+            notify("بيفكر…" if step == 0 else "بينفّذ…")
             reply, timings = self._stream_round(system, turns, pending_images,
-                                               on_delta if step == 0 else None)
+                                               on_delta if step == 0 else None,
+                                               notify)
             model_name = timings.get("model", "")
             last_finish = timings.get("finish_reason", "")
             last_usage = timings.get("usage", {})
@@ -242,7 +273,7 @@ class Brain:
                 final = reply.strip()
                 break
             name, args = action
-            self.on_status(f"بيستخدم {name}…")
+            notify(f"بنفّذ {name}…")
             log(f"tool {name} {args}")
             result_text, result_images = self._run_tool(name, args, toolmod, origin)
             last_tool_result = result_text
@@ -265,6 +296,11 @@ class Brain:
             final = (last_tool_result.strip()
                      or "الموديل مردّش بكلام. جرب تاني — ولو بتتكرر، "
                         "شوف jarvis.log أو غيّر الموديل من الإعدادات.")
+        if last_finish == "length" and final and not final.rstrip().endswith(
+                (".", "!", "?", "؟", "…", ":", ")")):
+            # A reply cut off mid-word is what "كلام مكسّر" looks like: say it
+            # out loud instead of letting him think the app lost its mind.
+            final = final.rstrip() + "…\n\n(الرد طال فاتقطع — قوللي «كمّل».)"
         total_ms = int((time.time() - started) * 1000)
         self._remember_turn(text, final)
         self.last_timings = {"ttft_ms": first_ms, "total_ms": total_ms,
@@ -275,7 +311,8 @@ class Brain:
                 "finish_reason": last_finish, "usage": last_usage}
 
     # -------------------------------------------------------------- helpers
-    def _stream_round(self, system: str, turns: list, images: list, on_delta):
+    def _stream_round(self, system: str, turns: list, images: list, on_delta,
+                      on_status=None):
         """One model call. Emits text live unless the reply looks like a tool call."""
         chain = make_chain(self.config, wants_images=bool(images))
         buffer: list[str] = []
@@ -313,7 +350,8 @@ class Brain:
                     # Say it out loud: otherwise a spent daily quota looks
                     # exactly like the app being broken.
                     limited_from.append(provider.name)
-                    self.on_status(f"حد {provider.name} خلص — بجرب موديل تاني…")
+                    (on_status or self.on_status)(
+                        f"حد {provider.name} خلص — بجرب موديل تاني…")
                 log(f"{provider.name} failed ({exc}); trying the next one")
                 continue
             if (result.get("text") or "").strip():
@@ -367,17 +405,33 @@ class Brain:
             on_delta(text)
         return text, result
 
-    def _run_tool(self, name: str, args: dict, toolmod, origin: str = "local"):
-        try:
-            result = integrations.run(name, args, self.config, origin, self.confirm_cb)
-            if result is not None:
-                return result, []
-        except Exception as exc:
-            return f"الأداة فشلت: {exc}", []
-        try:
-            return toolmod.run_action(name, args, self.confirm_cb, origin)
-        except Exception as exc:
-            return f"الأداة فشلت: {exc}", []
+    def _run_tool(self, name: str, args: dict, toolmod, origin: str = "local",
+                  timeout: float = 30.0):
+        """Run one tool with a ceiling: a hung search must not eat the question."""
+        box: dict = {}
+
+        def work() -> None:
+            try:
+                result = integrations.run(name, args, self.config, origin, self.confirm_cb)
+                if result is not None:
+                    box["result"] = (result, [])
+                    return
+            except Exception as exc:
+                box["result"] = (f"الأداة فشلت: {exc}", [])
+                return
+            try:
+                box["result"] = (toolmod.run_action(name, args, self.confirm_cb, origin), [])
+            except Exception as exc:
+                box["result"] = (f"الأداة فشلت: {exc}", [])
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(timeout)
+        if thread.is_alive():
+            log(f"tool {name} did not answer within {timeout:.0f}s")
+            return (f"الأداة {name} خدت وقت طويل من غير رد. قول لعمر إنها لسه بتشتغل "
+                    f"في الخلفية وإنك هتقوله أول ما تخلص.", [])
+        return box.get("result", ("الأداة مردّتش.", []))
 
     def _fast_path(self, text: str):
         """'افتح كروم' and friends run without waiting for a model round trip."""
@@ -385,11 +439,26 @@ class Brain:
         if not match:
             return None
         target = match.group(1).strip(" .،!?")
-        if not target or len(target) > 40:
+        if not target or len(target) > 60:
             return None
         if any(word in target for word in ("ملف", "فولدر", "الملف", "الفولدر", "الصفحة", "الجيميل")):
             return None
         import tools as toolmod
+        cleaned = WEB_APP_NOISE.sub(" ", target).strip()
+        lowered = target.lower()
+        web = WEB_APPS.get(cleaned.lower()) or WEB_APPS.get(lowered)
+        if not web and " على " not in target and " on " not in lowered:
+            # "افتح يوتيوب على فيديو X" is a search, not the home page.
+            for key, url in WEB_APPS.items():
+                if key in lowered:
+                    web = url
+                    break
+        if web:
+            if self.confirm_cb is not None:
+                if not self.confirm_cb("هيفتح لينك في المتصفح", web):
+                    return "تمام، مش هفتحه."
+            return toolmod.open_url(web)
+        target = cleaned or target
         if not toolmod.resolve_app(target):
             return None
         if self.confirm_cb is not None:
@@ -406,17 +475,21 @@ class Brain:
             config_module.add_activity("answer", (answer or "")[:120])
         except Exception:
             pass
-        self.history.append({"role": "user", "text": question})
-        # Never remember an empty answer: a blank assistant turn in the history
-        # teaches the next request to answer with nothing as well.
-        if (answer or "").strip():
-            self.history.append({"role": "model", "text": answer})
-        self.history = self.history[-12:]
+        # Two answers can land at the same moment: one writer at a time.
+        with self._lock:
+            self.history.append({"role": "user", "text": question})
+            # Never remember an empty answer: a blank assistant turn in the
+            # history teaches the next request to answer with nothing as well.
+            if (answer or "").strip():
+                self.history.append({"role": "model", "text": answer})
+            self.history = self.history[-12:]
+            snapshot = list(self.history)
         try:
             import config as config_module
-            config_module.save_turns(self.history)
+            config_module.save_turns(snapshot)
         except Exception:
             pass
 
     def reset(self) -> None:
-        self.history.clear()
+        with self._lock:
+            self.history.clear()
