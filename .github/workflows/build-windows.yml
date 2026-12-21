@@ -164,7 +164,18 @@ jobs:
           sleep 2
           gh release create latest dist/JarvisSetup.exe dist/Jarvis-portable.zip proof/*.png \
             --title "Jarvis for Windows (build ${{ github.run_number }})" \
-            --notes "Jarvis 1.6.6, the laptop assistant.
+            --notes "Jarvis 1.7.0, the laptop assistant that now shares one conversation with the phone.
+
+          The laptop and the server are one Jarvis: every line said here shows up in the phone app and on the
+          web page, and every line said there shows up here. The laptop reports CPU, RAM and disk to the server
+          every 30 seconds, so the phone dashboard shows real numbers and whether the laptop is on. Commands he
+          gives the phone (open a program, take a screenshot, volume, media, lock the screen) wait in a queue on
+          the server, run here the moment Jarvis is open, and the result goes back to the phone and to Telegram.
+
+          Nothing else changed: same window, same tools, same model keys, same Telegram bot. Without
+          jarvis_desk_key.txt next to the program the link stays off and everything works as before.
+
+          Everything from 1.6.6: the laptop assistant.
 
           The dashboard hero now uses the face from his reference image, cut out of the picture he sent and
           placed inside the same soft ring, with the J emblem left in the side rail.

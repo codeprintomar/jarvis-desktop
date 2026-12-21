@@ -907,6 +907,8 @@ class MainWindow(QWidget):
         self._tray = None
         self._watch = None
         self._orb_hidden_session = False
+        self.bridge = None
+        self._from_bridge = False
 
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
@@ -923,6 +925,7 @@ class MainWindow(QWidget):
             self._setup_orb()
             self._start_telegram()
             self._start_watch()
+            self._start_bridge()
             QTimer.singleShot(1500, self._maybe_briefing)
         self.hotkey_toggle.connect(self.on_hotkey_toggle)
         self.hotkey_screen.connect(self.on_hotkey_screen)
@@ -1521,10 +1524,39 @@ class MainWindow(QWidget):
         if getattr(self, "orb", None) is not None:
             self.orb.set_last_message(text)
 
+    # ---------- the link to the server: status, phone commands, one chat ----------
+    def _start_bridge(self) -> None:
+        try:
+            import bridge as bridge_module
+            from config import log
+            self.bridge = bridge_module.Bridge(
+                self.cfg, run_tool=self._bridge_tool, on_turn=self._bridge_turn, log=log)
+            self.bridge.start()
+        except Exception as exc:
+            from config import log
+            log(f"bridge start failed: {exc}")
+            self.bridge = None
+
+    def _bridge_tool(self, name: str, args: dict):
+        """A command that came from the phone runs with the normal tools."""
+        import tools as toolmod
+        return toolmod.run_action(name, args or {}, confirm_cb=None, origin="local", allow_mutations=True)
+
+    def _bridge_turn(self, role: str, text: str) -> None:
+        """A line said on the phone or Telegram, shown here as if it was said here."""
+        self._from_bridge = True
+        try:
+            self.add_message(text, "user" if role == "user" else "bot")
+        finally:
+            self._from_bridge = False
+
     def add_message(self, text: str, kind: str = "bot") -> None:
         self.chat.add(text, kind)
         if kind in ("user", "bot") and (text or "").strip():
             self._tell_orb(text)
+            bridge = getattr(self, "bridge", None)
+            if bridge is not None and not getattr(self, "_from_bridge", False):
+                bridge.push_turn("user" if kind == "user" else "assistant", text)
 
     def set_status(self, text: str) -> None:
         self.status_label.setText(text)

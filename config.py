@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-VERSION = "1.6.6"
+VERSION = "1.7.0"
 
 DEFAULTS = {
     "gemini_key": "",
@@ -30,6 +30,10 @@ DEFAULTS = {
     "stt_model": "whisper-large-v3-turbo",
     "todoery_key": "",
     "todoery_base": "",
+    "bridge_enabled": True,                    # laptop <-> server: status, phone commands, one chat
+    "bridge_url": "https://jarvis.jarvis-c6dff1.workers.dev",
+    "bridge_key": "",                          # empty = jarvis_desk_key.txt next to the program
+    "bridge_jobs": False,                      # project jobs stay on Cloud Shell
     "calendar_ics": "",
     "telegram_token": "",
     "telegram_chat_id": "",
