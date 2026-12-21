@@ -887,6 +887,7 @@ class MainWindow(QWidget):
     hotkey_screen = pyqtSignal()
     briefing_ready = pyqtSignal(str)
     confirm_requested = pyqtSignal(str, str, object)
+    bridge_turn = pyqtSignal(str, str)      # a line from the phone, handed to the GUI thread
 
     def __init__(self, cfg: Config, headless: bool = False, welcome: bool = True) -> None:
         super().__init__()
@@ -913,6 +914,7 @@ class MainWindow(QWidget):
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(theme.QSS)
         self.confirm_requested.connect(self.show_confirm)
+        self.bridge_turn.connect(self._on_bridge_turn)
         self.setMinimumSize(960, 640)
         self.resize(1200, 760)
         self._build()
@@ -1543,6 +1545,10 @@ class MainWindow(QWidget):
         return toolmod.run_action(name, args or {}, confirm_cb=None, origin="local", allow_mutations=True)
 
     def _bridge_turn(self, role: str, text: str) -> None:
+        """Called from the bridge thread: hop to the GUI thread before touching widgets."""
+        self.bridge_turn.emit(role, text)
+
+    def _on_bridge_turn(self, role: str, text: str) -> None:
         """A line said on the phone or Telegram, shown here as if it was said here."""
         self._from_bridge = True
         try:
